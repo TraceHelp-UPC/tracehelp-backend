@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.analytics.application.audit_log_service import (
     AuditLogItemView,
@@ -218,4 +218,27 @@ class TicketAuditTraceResponse(BaseModel):
             events=[AuditLogEntryResponse.from_view(e) for e in view.events],
             total_events=view.total_events,
             all_hashes_valid=view.all_hashes_valid,
+        )
+
+
+class ExportedFileResponse(BaseModel):
+    """Archivo exportado en Base64 para clientes que no manejan descargas binarias (Appsmith, US21 T97, US23 T108).
+
+    En Appsmith: `download(Api.data.data_url, Api.data.file_name)`.
+    """
+
+    file_name: str = Field(..., examples=["bitacora-auditoria-20261127-153000.csv"])
+    media_type: str = Field(..., examples=["text/csv; charset=utf-8"])
+    size_bytes: int = Field(..., examples=[18342])
+    content_base64: str
+    data_url: str = Field(..., description="data:<media>;base64,<contenido>, listo para download() de Appsmith")
+
+    @classmethod
+    def from_file(cls, exported) -> "ExportedFileResponse":
+        return cls(
+            file_name=exported.file_name,
+            media_type=exported.media_type,
+            size_bytes=exported.size_bytes,
+            content_base64=exported.content_base64,
+            data_url=exported.data_url,
         )

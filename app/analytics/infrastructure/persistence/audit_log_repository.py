@@ -45,6 +45,26 @@ class SqlAlchemyAuditLogRepository(IAuditLogRepository):
         return self._to_domain(model)
 
     def query(self, criteria: AuditLogFilter, *, offset: int = 0, limit: int = 20) -> tuple[list[AuditEntry], int]:
+        stmt = self._filtered(criteria)
+        total = int(self._session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+        if total == 0:
+            return [], 0
+
+        rows = self._session.scalars(
+            stmt.order_by(AuditLogModel.occurred_at.desc(), AuditLogModel.seq.desc()).offset(offset).limit(limit)
+        ).all()
+        return [self._to_domain(row) for row in rows], total
+
+    def list_for_export(self, criteria: AuditLogFilter, *, limit: int) -> tuple[list[AuditEntry], int]:
+        stmt = self._filtered(criteria)
+        total = int(self._session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+        if total == 0 or total > limit:
+            return [], total
+        rows = self._session.scalars(stmt.order_by(AuditLogModel.occurred_at.asc(), AuditLogModel.seq.asc())).all()
+        return [self._to_domain(row) for row in rows], total
+
+    @staticmethod
+    def _filtered(criteria: AuditLogFilter):
         stmt = select(AuditLogModel).where(AuditLogModel.workspace_id == criteria.workspace_id)
         if criteria.event_type:
             stmt = stmt.where(AuditLogModel.event_type == criteria.event_type)
@@ -56,15 +76,7 @@ class SqlAlchemyAuditLogRepository(IAuditLogRepository):
             stmt = stmt.where(AuditLogModel.occurred_at >= criteria.from_date)
         if criteria.to_date is not None:
             stmt = stmt.where(AuditLogModel.occurred_at <= criteria.to_date)
-
-        total = int(self._session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
-        if total == 0:
-            return [], 0
-
-        rows = self._session.scalars(
-            stmt.order_by(AuditLogModel.occurred_at.desc(), AuditLogModel.seq.desc()).offset(offset).limit(limit)
-        ).all()
-        return [self._to_domain(row) for row in rows], total
+        return stmt
 
     def find_by_id(self, workspace_id: uuid.UUID, entry_id: uuid.UUID) -> AuditEntry | None:
         model = self._session.scalars(

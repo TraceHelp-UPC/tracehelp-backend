@@ -12,3 +12,11 @@ class AuditEntryNotFoundError(ResourceNotFoundError):
 
 class TicketNotFoundError(ResourceNotFoundError):
     """El ticket no existe o pertenece a otro workspace (HTTP 404, type ticket-not-found)."""
+
+
+class NoDataError(ResourceNotFoundError):
+    """El periodo o los filtros pedidos no tienen registros para exportar (HTTP 404, type no-data; US21, US23)."""
+
+
+class ExportTooLargeError(DomainValidationError):
+    """La exportación supera el máximo de filas permitido; hay que acotar el rango o los filtros (HTTP 400)."""

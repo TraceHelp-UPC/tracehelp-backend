@@ -7,13 +7,17 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi.responses import JSONResponse
 
-from app.analytics.application.audit_log_service import AuditLogService
+from app.analytics.application.audit_log_service import MAX_AUDIT_EXPORT_ROWS, AuditLogService
+from app.analytics.application.reporting import ExportedFile
+from app.analytics.domain.export_format import ExportFormat
 from app.analytics.domain.repositories import AuditLogFilter
 from app.analytics.interfaces.rest.dependencies import audit_log_filter, get_audit_log_service
 from app.analytics.interfaces.rest.schemas import (
     AuditIntegrityVerificationResponse,
     AuditLogPageResponse,
+    ExportedFileResponse,
     TicketAuditTraceResponse,
 )
 from app.iam.domain.permissions import Permission
@@ -295,6 +299,107 @@ def get_audit_log_deprecated(
     response.headers["Deprecation"] = "true"
     response.headers["Link"] = f'<{CANONICAL_PATH}>; rel="successor-version"'
     return _query(criteria, page, size, service)
+
+
+_EXPORT_INSTANCE = "/api/v1/audit/logs/export"
+_EXPORT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Archivo CSV o PDF (attachment). Con `as_base64=true` devuelve JSON con el archivo en Base64.",
+        "content": {
+            "text/csv": {"schema": {"type": "string", "format": "binary"}},
+            "application/pdf": {"schema": {"type": "string", "format": "binary"}},
+            "application/json": {
+                "example": {
+                    "file_name": "bitacora-auditoria-20261127-153000.csv",
+                    "media_type": "text/csv; charset=utf-8",
+                    "size_bytes": 18342,
+                    "content_base64": "77u/c2VxLG9jY3VycmVkX2F0LC4uLg==",
+                    "data_url": "data:text/csv;base64,77u/c2VxLG9jY3VycmVkX2F0LC4uLg==",
+                }
+            },
+        },
+    },
+    400: {
+        "description": "Rango de fechas invertido (invalid-date-range) o demasiados registros (export-too-large).",
+        "content": _problem_example(
+            "export-too-large",
+            "Solicitud no válida",
+            400,
+            "La exportación PDF admite hasta 2000 registros y la consulta tiene 3120. Acota el rango de fechas o agrega filtros.",
+            instance=_EXPORT_INSTANCE,
+        ),
+    },
+    401: {
+        "description": "Sin token o token inválido o vencido.",
+        "content": _problem_example("unauthorized", "No autenticado", 401, "Token no válido o vencido.", instance=_EXPORT_INSTANCE),
+    },
+    403: {
+        "description": "El rol no tiene el permiso audit:read (solo Líder de TI).",
+        "content": _problem_example(
+            "forbidden", "Acceso denegado", 403, "Tu rol no tiene el permiso requerido: audit:read.", instance=_EXPORT_INSTANCE
+        ),
+    },
+    404: {
+        "description": "Los filtros no devuelven registros: no se genera un archivo vacío (no-data).",
+        "content": _problem_example(
+            "no-data",
+            "Recurso no encontrado",
+            404,
+            "No hay registros de auditoría para los filtros seleccionados; no se generó el archivo.",
+            instance=_EXPORT_INSTANCE,
+        ),
+    },
+    422: {
+        "description": "Formato no soportado o parámetro con tipo inválido.",
+        "content": _problem_example(
+            "validation-error",
+            "Datos de entrada no válidos",
+            422,
+            "Hay datos no válidos en la solicitud. format: valor no permitido; usa 'csv' o 'pdf'.",
+            instance=_EXPORT_INSTANCE,
+        ),
+    },
+}
+
+
+def file_response(exported: ExportedFile, as_base64: bool) -> Response:
+    """Devuelve el archivo como descarga binaria o, para Appsmith, como JSON con Base64 (US21, US23)."""
+    if as_base64:
+        return JSONResponse(content=ExportedFileResponse.from_file(exported).model_dump())
+    return Response(
+        content=exported.content,
+        media_type=exported.media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{exported.file_name}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get(
+    "/audit/logs/export",
+    summary="Exportar la bitácora de auditoría (CSV o PDF)",
+    description=(
+        "Descarga las entradas de la bitácora del workspace con los mismos filtros que `GET /api/v1/audit/logs` "
+        "(`from_date`, `to_date`, `ticket_id`, `event_type`, `actor_id`), en orden cronológico ascendente. "
+        "El CSV (UTF-8 con BOM, protegido contra inyección de fórmulas) trae todas las columnas, incluido "
+        "`detail` en JSON y `hash_valid`; el PDF trae un resumen legible por fila. Límite: "
+        f"{MAX_AUDIT_EXPORT_ROWS[ExportFormat.CSV]} filas en CSV y {MAX_AUDIT_EXPORT_ROWS[ExportFormat.PDF]} en PDF. "
+        "Sin resultados responde 404 `no-data`. Cada descarga queda registrada como `ReportExported`. "
+        "Requiere `audit:read`."
+    ),
+    response_class=Response,
+    responses=_EXPORT_RESPONSES,
+)
+def export_audit_logs(
+    fmt: ExportFormat = Query(ExportFormat.CSV, alias="format", description="Formato del archivo: csv o pdf."),
+    as_base64: bool = Query(False, description="true devuelve JSON con el archivo en Base64 (para Appsmith)."),
+    criteria: AuditLogFilter = Depends(audit_log_filter),
+    current_user: CurrentUser = Depends(require_permission(Permission.AUDIT_READ)),
+    service: AuditLogService = Depends(get_audit_log_service),
+) -> Response:
+    exported = service.export(criteria, fmt, exported_by=current_user.id)
+    return file_response(exported, as_base64)
 
 
 @router.get(

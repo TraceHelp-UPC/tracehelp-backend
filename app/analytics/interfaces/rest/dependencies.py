@@ -12,10 +12,12 @@ from app.analytics.domain.exceptions import InvalidDateRangeError
 from app.analytics.domain.repositories import AuditLogFilter
 from app.analytics.infrastructure.persistence.audit_log_repository import SqlAlchemyAuditLogRepository
 from app.analytics.infrastructure.persistence.ticket_trace_reader import SqlAlchemyTicketTraceReader
+from app.analytics.infrastructure.reporting.pdf_csv_report_exporter import PdfCsvReportExporter
 from app.core.database import get_db
 from app.iam.domain.permissions import Permission
 from app.iam.infrastructure.persistence.models import UserModel
 from app.iam.interfaces.rest.auth_dependencies import CurrentUser, require_permission
+from app.shared.infrastructure.event_bus import InMemoryEventBus, get_event_bus
 
 
 def _resolve_user_names(session: Session):
@@ -35,11 +37,14 @@ def get_ticket_trace_reader(db: Session = Depends(get_db)) -> ITicketTraceReader
 def get_audit_log_service(
     db: Session = Depends(get_db),
     trace_reader: ITicketTraceReader = Depends(get_ticket_trace_reader),
+    bus: InMemoryEventBus = Depends(get_event_bus),
 ) -> AuditLogService:
     return AuditLogService(
         repository=SqlAlchemyAuditLogRepository(db),
         user_names=_resolve_user_names(db),
         trace_reader=trace_reader,
+        exporter=PdfCsvReportExporter(),
+        events=bus,
     )
 
 
