@@ -28,3 +28,7 @@ class InvalidKnowledgeGapStatusError(DomainValidationError):
 
 class KnowledgeGapNotFoundError(ResourceNotFoundError):
     """La brecha no existe o pertenece a otro workspace (HTTP 404, US22)."""
+
+
+class InvalidReportFilterError(DomainValidationError):
+    """Filtro de exportación con un valor fuera del catálogo (HTTP 400, US23)."""

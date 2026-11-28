@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.analytics.application.audit_log_service import AuditLogService
 from app.analytics.application.knowledge_gap_service import KnowledgeGapService
 from app.analytics.application.metrics_service import MetricsService
+from app.analytics.application.report_export_service import ReportExportService
 from app.analytics.domain.metrics import RoiAssumptions
 from app.analytics.application.ports import ITicketTraceReader
 from app.analytics.domain.exceptions import InvalidDateRangeError
@@ -120,3 +121,16 @@ def roi_assumptions() -> RoiAssumptions:
 
 def get_metrics_service(db: Session = Depends(get_db)) -> MetricsService:
     return MetricsService(SqlAlchemyHelpdeskMetricsReader(db), roi=roi_assumptions())
+
+
+def get_report_export_service(
+    db: Session = Depends(get_db),
+    bus: InMemoryEventBus = Depends(get_event_bus),
+) -> ReportExportService:
+    reader = SqlAlchemyHelpdeskMetricsReader(db)
+    return ReportExportService(
+        reader,
+        MetricsService(reader, roi=roi_assumptions()),
+        PdfCsvReportExporter(),
+        events=bus,
+    )
