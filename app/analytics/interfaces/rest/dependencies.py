@@ -8,10 +8,13 @@ from sqlalchemy.orm import Session
 
 from app.analytics.application.audit_log_service import AuditLogService
 from app.analytics.application.knowledge_gap_service import KnowledgeGapService
+from app.analytics.application.metrics_service import MetricsService
+from app.analytics.domain.metrics import RoiAssumptions
 from app.analytics.application.ports import ITicketTraceReader
 from app.analytics.domain.exceptions import InvalidDateRangeError
 from app.analytics.domain.repositories import AuditLogFilter
 from app.analytics.infrastructure.persistence.audit_log_repository import SqlAlchemyAuditLogRepository
+from app.analytics.infrastructure.persistence.helpdesk_metrics_reader import SqlAlchemyHelpdeskMetricsReader
 from app.analytics.infrastructure.persistence.knowledge_gap_repository import SqlAlchemyKnowledgeGapRepository
 from app.analytics.infrastructure.persistence.low_confidence_alert_reader import SqlAlchemyLowConfidenceAlertReader
 from app.analytics.infrastructure.persistence.ticket_trace_reader import SqlAlchemyTicketTraceReader
@@ -103,3 +106,17 @@ def get_knowledge_gap_service(
         events=bus,
         user_names=_resolve_user_names(db),
     )
+
+
+def roi_assumptions() -> RoiAssumptions:
+    settings = get_settings()
+    return RoiAssumptions(
+        cost_per_l1_ticket=settings.roi_cost_per_l1_ticket,
+        cost_per_self_service_ticket=settings.roi_cost_per_self_service_ticket,
+        minutes_per_ticket=settings.roi_minutes_per_ticket,
+        currency=settings.roi_currency,
+    )
+
+
+def get_metrics_service(db: Session = Depends(get_db)) -> MetricsService:
+    return MetricsService(SqlAlchemyHelpdeskMetricsReader(db), roi=roi_assumptions())

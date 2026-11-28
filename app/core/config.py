@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     inactivity_release_minutes: int = 30  # US16, T73
     auto_close_resolved_hours: int = 72  # US18, T88
 
+    # Supuestos del ROI estimado del dashboard (TS05/US20, T103); los mismos de la calculadora de la landing (US03)
+    roi_cost_per_l1_ticket: float = 22.0
+    roi_cost_per_self_service_ticket: float = 2.0
+    roi_minutes_per_ticket: int = 20
+    roi_currency: str = "USD"
+
     # Detección de brechas de conocimiento (US22, T100)
     knowledge_gap_window_days: int = 30  # ventana de alertas de baja confianza que se analiza
     knowledge_gap_min_occurrences: int = 3  # consultas sin evidencia del mismo tema para ser candidato

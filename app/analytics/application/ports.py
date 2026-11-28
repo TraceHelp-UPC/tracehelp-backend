@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from app.analytics.domain.knowledge_gap import LowConfidenceAlert
+from app.analytics.domain.metrics import DateRange, TicketFact
 
 
 @dataclass(frozen=True)
@@ -96,3 +97,23 @@ class ILowConfidenceAlertReader(ABC):
     @abstractmethod
     def similarity_threshold(self, workspace_id: uuid.UUID) -> float:
         """Umbral de fundamentación vigente del workspace (US07), para mostrarlo junto al análisis."""
+
+
+class IHelpdeskMetricsReader(ABC):
+    """Puerto ACL de solo lectura hacia Helpdesk e IAM para los indicadores (TS05, US20, T103)."""
+
+    @abstractmethod
+    def ticket_facts(self, workspace_id: uuid.UUID, period: "DateRange", department: str | None) -> list["TicketFact"]:
+        """Tickets registrados o resueltos en el periodo (departamento = el del colaborador que reportó)."""
+
+    @abstractmethod
+    def rating_stars(self, workspace_id: uuid.UUID, period: "DateRange", department: str | None) -> list[int]:
+        """Estrellas de las calificaciones registradas en el periodo (US18)."""
+
+    @abstractmethod
+    def departments(self, workspace_id: uuid.UUID) -> list[str]:
+        """Departamentos de los colaboradores del workspace (para el filtro del dashboard)."""
+
+    @abstractmethod
+    def sla_hours(self, workspace_id: uuid.UUID) -> dict[str, int]:
+        """Horas de SLA por prioridad vigentes del workspace (US08)."""
