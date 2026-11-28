@@ -10,6 +10,7 @@ from app.helpdesk.domain.events import (
     MessagePosted,
     SelfServiceAccepted,
     SelfServiceRejected,
+    TicketAssigned,
     TicketClaimedBySpecialist,
     TicketClaimReleased,
     TicketClassificationCorrected,
@@ -278,6 +279,7 @@ class Ticket(AggregateRoot):
         if reason and len(reason) > MAX_REASON_LENGTH:
             raise InvalidTicketDataError(f"El motivo no puede superar los {MAX_REASON_LENGTH} caracteres.")
 
+        previous_assignee = self.assigned_analyst_id
         if target is TicketStatus.ASSIGNED_L1:
             if assignee_id is not None:
                 self.assigned_analyst_id = assignee_id
@@ -321,6 +323,7 @@ class Ticket(AggregateRoot):
                 new_status=target.value,
                 changed_by=changed_by,
                 reason=reason,
+                previous_assignee_id=previous_assignee if target is TicketStatus.PENDING_ASSIGNMENT else None,
             )
         )
         if resolves_escalated and changed_by is not None:
@@ -334,6 +337,33 @@ class Ticket(AggregateRoot):
                     escalated_group=self.escalated_group.value if self.escalated_group else None,
                 )
             )
+
+    def assign_automatically(self, *, analyst_id: uuid.UUID, active_tickets: int) -> None:
+        """Asignación automática por carga de trabajo (US16 escenario 1, T72): PENDING_ASSIGNMENT -> ASSIGNED_L1.
+
+        La hace el sistema (changed_by=None). Emite TicketStatusChanged y TicketAssigned.
+        """
+        if self.status is not TicketStatus.PENDING_ASSIGNMENT:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se asignan automáticamente tickets en PENDING_ASSIGNMENT (estado actual: {self.status.value})."
+            )
+        self.change_status(
+            TicketStatus.ASSIGNED_L1,
+            changed_by=None,
+            reason=f"Asignación automática por carga de trabajo ({active_tickets} ticket(s) activo(s) del analista)",
+            assignee_id=analyst_id,
+        )
+        self.record_event(
+            TicketAssigned(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                analyst_id=analyst_id,
+                assigned_by=None,
+                previous_status=TicketStatus.PENDING_ASSIGNMENT.value,
+                new_status=TicketStatus.ASSIGNED_L1.value,
+                active_tickets=active_tickets,
+            )
+        )
 
     # ------------------------------------------------------------------ atención L2 (US25, T82)
     def ensure_claimable_by(self, specialist_id: uuid.UUID) -> None:

@@ -6,6 +6,7 @@ Cada módulo agrega aquí sus manejadores cuando los implementa, por ejemplo:
 from app.analytics.application.audit_log_service import AuditEventHandler
 from app.core.config import get_settings
 from app.helpdesk.application.notifications.notification_handlers import NotificationEventHandler
+from app.helpdesk.infrastructure.automatic_assignment_handler import AutomaticAssignmentHandler
 from app.helpdesk.domain.events import (
     EscalatedTicketResolved,
     MessagePosted,
@@ -22,6 +23,7 @@ from app.smart_triage.infrastructure.self_service_rejection_handler import SelfS
 analytics_audit_handler = AuditEventHandler()
 notification_event_handler = NotificationEventHandler()
 self_service_rejection_handler = SelfServiceRejectionHandler()
+automatic_assignment_handler = AutomaticAssignmentHandler()
 
 
 def register_event_handlers(bus: InMemoryEventBus) -> None:
@@ -52,3 +54,7 @@ def register_event_handlers(bus: InMemoryEventBus) -> None:
 
     # T36: cada evento de dominio relevante se registra en la bitácora de auditoría inmutable
     bus.subscribe(DomainEvent, analytics_audit_handler)
+
+    # T72 (US16): asignación automática por carga al llegar a PENDING_ASSIGNMENT. Va al final (DomainEvent, después
+    # de la auditoría) para que la bitácora registre primero el paso a pendiente y luego la asignación.
+    bus.subscribe(DomainEvent, automatic_assignment_handler)

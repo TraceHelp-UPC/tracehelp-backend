@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 from app.helpdesk.domain.sla import SlaPolicy
+from app.helpdesk.domain.workload_assignment import AnalystWorkload
 
 
 @dataclass(frozen=True)
@@ -146,3 +147,15 @@ class IBusinessRulesProvider(ABC):
     @abstractmethod
     def for_workspace(self, workspace_id: uuid.UUID) -> HelpdeskRules:
         """Nunca falla: ante un error de lectura devuelve los valores por defecto."""
+
+
+class IAnalystWorkloadReader(ABC):
+    """Puerto de lectura: analistas L1 activos y AVAILABLE del workspace con su carga actual (US16, T72)."""
+
+    @abstractmethod
+    def available_l1_workloads(self, workspace_id: uuid.UUID) -> list["AnalystWorkload"]:
+        """Analistas con tickets:attend_l1, cuenta ACTIVE y disponibilidad AVAILABLE."""
+
+    @abstractmethod
+    def lock_workspace_assignment(self, workspace_id: uuid.UUID) -> None:
+        """Serializa las asignaciones automáticas del workspace hasta el fin de la transacción."""
