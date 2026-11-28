@@ -45,6 +45,17 @@ class TicketAssigned(DomainEvent):
 
 
 @dataclass(frozen=True, kw_only=True)
+class TicketReleasedForInactivity(DomainEvent):
+    """El sistema liberó un ticket ASSIGNED_L1 porque el analista no registró actividad (US16 escenario 2, T73)."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    previous_analyst_id: uuid.UUID
+    inactive_minutes: int
+    threshold_minutes: int
+
+
+@dataclass(frozen=True, kw_only=True)
 class TicketClassificationCorrected(DomainEvent):
     """Se emite cuando un analista establece o corrige la categoría o prioridad del ticket (US27, T42)."""
 
