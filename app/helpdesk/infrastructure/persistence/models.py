@@ -1,6 +1,6 @@
 """Modelos ORM del contexto Helpdesk (tablas helpdesk_*).
 
-Las tablas de escalamientos, calificaciones y notificaciones se agregan en el Sprint 2 (US17, US18, US19).
+Sprint 2: escalamiento L2 en helpdesk_tickets (US17, 0012), notificaciones (US19, 0013) y calificaciones (US18, 0017).
 """
 import uuid
 from datetime import datetime
@@ -15,6 +15,7 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    SmallInteger,
     String,
     Text,
     func,
@@ -90,6 +91,12 @@ class TicketModel(Base):
         order_by="TicketStatusHistoryModel.changed_at",
         lazy="selectin",
     )
+    ratings: Mapped[list["TicketRatingModel"]] = relationship(
+        back_populates="ticket",
+        cascade="all, delete-orphan",
+        order_by="TicketRatingModel.created_at",
+        lazy="selectin",
+    )
 
 
 class TicketStatusHistoryModel(Base):
@@ -105,6 +112,30 @@ class TicketStatusHistoryModel(Base):
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     ticket: Mapped[TicketModel] = relationship(back_populates="status_history")
+
+
+class TicketRatingModel(Base):
+    """Calificación de satisfacción por ciclo de resolución (US18, T88, migración 0017)."""
+
+    __tablename__ = "helpdesk_ticket_ratings"
+    __table_args__ = (
+        CheckConstraint("stars BETWEEN 1 AND 5", name="stars_range"),
+        CheckConstraint("outcome IN ('CLOSED','REOPENED')", name="outcome"),
+        Index("ix_helpdesk_ticket_ratings_ticket_id", "ticket_id"),
+        Index("ix_helpdesk_ticket_ratings_workspace_created", "workspace_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()"))
+    ticket_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("helpdesk_tickets.id", ondelete="CASCADE"), nullable=False)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("iam_workspaces.id"), nullable=False)
+    rated_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("iam_users.id"), nullable=False)
+    stars: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(20), nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    ticket: Mapped[TicketModel] = relationship(back_populates="ratings")
 
 
 class TicketEvidenceModel(Base):

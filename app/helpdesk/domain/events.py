@@ -56,6 +56,31 @@ class TicketReleasedForInactivity(DomainEvent):
 
 
 @dataclass(frozen=True, kw_only=True)
+class TicketRated(DomainEvent):
+    """El colaborador calificó la atención (US18, T88). El comentario no viaja en el evento (D22)."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    reporter_id: uuid.UUID
+    rating_id: uuid.UUID
+    stars: int
+    outcome: str  # CLOSED | REOPENED
+    has_comment: bool
+    assigned_analyst_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TicketAutoClosed(DomainEvent):
+    """El sistema cerró un ticket RESOLVED sin confirmación del colaborador (US18 escenario 3, T88)."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    reporter_id: uuid.UUID
+    hours_without_confirmation: int
+    threshold_hours: int
+
+
+@dataclass(frozen=True, kw_only=True)
 class TicketClassificationCorrected(DomainEvent):
     """Se emite cuando un analista establece o corrige la categoría o prioridad del ticket (US27, T42)."""
 

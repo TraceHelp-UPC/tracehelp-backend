@@ -32,7 +32,10 @@ class AutomaticAssignmentHandler:
         self._events = events
 
     def __call__(self, event: DomainEvent) -> AssignmentOutcome | None:
-        if not isinstance(event, TicketStatusChanged) or event.new_status != TicketStatus.PENDING_ASSIGNMENT:
+        if not isinstance(event, TicketStatusChanged) or event.new_status not in (
+            TicketStatus.PENDING_ASSIGNMENT,
+            TicketStatus.REOPENED,  # T88: un reabierto sin analista también se asigna (el servicio lo verifica)
+        ):
             return None
         from app.shared.infrastructure.event_bus import event_bus
 

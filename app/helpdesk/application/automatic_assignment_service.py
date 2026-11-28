@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from sqlalchemy.orm import Session
 
 from app.helpdesk.application.ports import IAnalystWorkloadReader, IBusinessRulesProvider
-from app.helpdesk.domain.enums import TicketStatus
 from app.helpdesk.domain.repositories import ITicketRepository
 from app.helpdesk.domain.workload_assignment import WorkloadAssignmentDomainService
 from app.shared.infrastructure.event_bus import InMemoryEventBus
@@ -43,7 +42,7 @@ class AutomaticAssignmentService:
 
     def assign_if_pending(self, ticket_id: uuid.UUID, *, exclude: tuple[uuid.UUID, ...] = ()) -> AssignmentOutcome:
         ticket = self._tickets.find_by_id(ticket_id)
-        if ticket is None or ticket.status is not TicketStatus.PENDING_ASSIGNMENT:
+        if ticket is None or not ticket.needs_assignment:
             return AssignmentOutcome(False, reason="not_pending")
         if not self._rules.for_workspace(ticket.workspace_id).auto_assignment_enabled:
             return AssignmentOutcome(False, reason="disabled")

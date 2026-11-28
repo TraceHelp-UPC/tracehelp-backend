@@ -8,12 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload, undefer
 
 from app.helpdesk.domain.repositories import ITicketRepository
-from app.helpdesk.domain.ticket import Ticket, TicketComment, TicketStatusChange
+from app.helpdesk.domain.enums import TicketStatus
+from app.helpdesk.domain.ticket import Ticket, TicketComment, TicketRating, TicketStatusChange
 from app.helpdesk.domain.value_objects import VisualEvidence
 from app.helpdesk.infrastructure.persistence.models import (
     TicketCommentModel,
     TicketEvidenceModel,
     TicketModel,
+    TicketRatingModel,
     TicketStatusHistoryModel,
 )
 
@@ -95,6 +97,22 @@ class SqlAlchemyTicketRepository(ITicketRepository):
                     )
                 )
 
+        existing_ratings = {r.id for r in model.ratings}
+        for rating in ticket.ratings:
+            if rating.id not in existing_ratings:
+                model.ratings.append(
+                    TicketRatingModel(
+                        id=rating.id,
+                        workspace_id=ticket.workspace_id,
+                        rated_by=rating.rated_by,
+                        stars=rating.stars,
+                        comment=rating.comment,
+                        outcome=rating.outcome.value,
+                        resolved_at=rating.resolved_at,
+                        created_at=rating.created_at,
+                    )
+                )
+
         self._session.flush()
         ticket.number = model.ticket_number
         return ticket
@@ -142,11 +160,24 @@ class SqlAlchemyTicketRepository(ITicketRepository):
             )
             for h in model.status_history
         ]
+        ratings = [
+            TicketRating(
+                id=r.id,
+                rated_by=r.rated_by,
+                stars=r.stars,
+                comment=r.comment,
+                outcome=TicketStatus(r.outcome),
+                resolved_at=r.resolved_at,
+                created_at=r.created_at,
+            )
+            for r in model.ratings
+        ]
         return Ticket(
             id=model.id,
             number=model.ticket_number,
             evidences=evidences,
             comments=comments,
             status_history=status_history,
+            ratings=ratings,
             **{name: getattr(model, name) for name in _SCALAR_FIELDS},
         )

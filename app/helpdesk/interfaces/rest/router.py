@@ -17,6 +17,7 @@ from app.helpdesk.application.ticket_command_service import (
     CorrectTicketClassificationCommand,
     EscalateTicketCommand,
     PostMessageCommand,
+    RateTicketCommand,
     RegisterTicketCommand,
     RejectSelfServiceCommand,
     ReleaseEscalatedClaimCommand,
@@ -45,11 +46,14 @@ from app.helpdesk.interfaces.rest.schemas import (
     MessagePageResponse,
     MessageResponse,
     PostMessageRequest,
+    RateTicketRequest,
+    RateTicketResponse,
     RejectSelfServiceRequest,
     ResolveEscalatedTicketRequest,
     ReturnToL1Request,
     TicketDetailResponse,
     TicketPageResponse,
+    TicketRatingResponse,
     TicketResponse,
     TicketStatusHistoryResponse,
 )
@@ -952,3 +956,66 @@ def resolve_escalated_ticket(
         ResolveEscalatedTicketCommand(ticket_id=ticket_id, actor=_actor(current_user), solution=body.solution)
     )
     return TicketResponse.from_domain(ticket)
+
+
+# --- Confirmación y calificación del colaborador (US18, T88) ---------------------------------------------------
+
+_RATED_EXAMPLE = {
+    "ticket": {**_SELF_SERVICE_TICKET_ACCEPTED_EXAMPLE, "status": "CLOSED", "closed_at": "2026-11-21T09:00:00Z"},
+    "rating": {
+        "id": "7e6d5c4b-1111-4aaa-8bbb-999988887777",
+        "stars": 5,
+        "comment": "Funcionó, gracias",
+        "outcome": "CLOSED",
+        "created_at": "2026-11-21T09:00:00Z",
+    },
+}
+
+
+@router.post(
+    "/tickets/{ticket_id}/rating",
+    response_model=RateTicketResponse,
+    summary="Confirmar la solución y calificar la atención (1 a 5 estrellas)",
+    responses={
+        200: {"content": {"application/json": {"example": _RATED_EXAMPLE}}},
+        400: _problem(400, "invalid-ticket-data", "Solicitud no válida", "La calificación debe ser un número entero de 1 a 5 estrellas.", instance_suffix="rating"),
+        401: {"description": "Token ausente o inválido"},
+        403: _problem(
+            403,
+            "ticket-status-change-forbidden",
+            "Acceso denegado",
+            "Solo el colaborador que reportó el incidente puede calificar la atención.",
+            instance_suffix="rating",
+        ),
+        404: _problem(404, "ticket-not-found", "Recurso no encontrado", "El ticket no existe.", instance_suffix="rating"),
+        422: _problem(
+            422,
+            "invalid-ticket-state-transition",
+            "Regla de negocio incumplida",
+            "Solo se puede calificar un ticket RESOLVED (estado actual: CLOSED).",
+            description="El ticket no está RESOLVED, o estrellas/comentario no válidos (validation-error)",
+            instance_suffix="rating",
+        ),
+    },
+)
+def rate_ticket(
+    ticket_id: uuid.UUID,
+    body: RateTicketRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+    service: TicketCommandService = Depends(get_ticket_command_service),
+) -> RateTicketResponse:
+    """El colaborador que reportó el ticket confirma la solución y califica de 1 a 5 estrellas (US18, W-05).
+
+    - 3 a 5 estrellas: el ticket pasa a `CLOSED` (escenario 1).
+    - 1 o 2 estrellas: el problema persiste; el ticket pasa a `REOPENED` con prioridad al menos `HIGH` y vuelve al
+      analista que lo atendió (o se asigna por carga si no tenía analista) (escenario 2).
+    - Si no califica, el job `auto_close_resolved_tickets` lo cierra tras `auto_close_resolved_hours` (escenario 3).
+
+    Registra `TicketRated` en la bitácora (sin el texto del comentario).
+    """
+    ticket = service.rate(
+        RateTicketCommand(ticket_id=ticket_id, actor=_actor(current_user), stars=body.stars, comment=body.comment)
+    )
+    return RateTicketResponse(
+        ticket=TicketResponse.from_domain(ticket), rating=TicketRatingResponse.from_domain(ticket.latest_rating)
+    )

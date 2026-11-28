@@ -19,7 +19,8 @@ from app.helpdesk.application.ticket_query_service import (
 from app.helpdesk.domain.enums import TicketCategory, TicketPriority, TicketStatus
 from app.helpdesk.domain.notification import Notification, NotificationType
 from app.helpdesk.domain.sla import SlaEvaluation
-from app.helpdesk.domain.ticket import MAX_MESSAGE_LENGTH, MAX_REASON_LENGTH, MAX_SOLUTION_LENGTH, Ticket
+from app.helpdesk.domain.ticket import MAX_MESSAGE_LENGTH, MAX_REASON_LENGTH, MAX_SOLUTION_LENGTH, Ticket, TicketRating
+from app.helpdesk.domain.value_objects import MAX_RATING_COMMENT_LENGTH, MAX_STARS, MIN_STARS
 from app.shared.domain.specialist_group import SpecialistGroup
 
 
@@ -357,6 +358,43 @@ class RejectSelfServiceRequest(BaseModel):
     )
 
 
+class TicketRatingResponse(BaseModel):
+    """Calificación del colaborador (US18). El comentario solo lo ven el colaborador y el soporte del workspace."""
+
+    id: uuid.UUID
+    stars: int = Field(..., examples=[5])
+    comment: str | None = Field(None, examples=["Muy rápida la atención"])
+    outcome: str = Field(..., description="CLOSED (3-5 estrellas) o REOPENED (1-2 estrellas)", examples=["CLOSED"])
+    created_at: datetime
+
+    @classmethod
+    def from_domain(cls, rating: TicketRating | None) -> "TicketRatingResponse | None":
+        if rating is None:
+            return None
+        return cls(
+            id=rating.id, stars=rating.stars, comment=rating.comment, outcome=rating.outcome.value,
+            created_at=rating.created_at,
+        )
+
+
+class RateTicketRequest(BaseModel):
+    """Confirmación y calificación de la solución por el colaborador (US18, T88)."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"stars": 5, "comment": "Funcionó, gracias"}]})
+
+    stars: Annotated[int, Field(ge=MIN_STARS, le=MAX_STARS, strict=True)] = Field(
+        ..., description="1 a 5 estrellas. 1 o 2 indican que el problema persiste y reabren el ticket."
+    )
+    comment: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=MAX_RATING_COMMENT_LENGTH)] = Field(
+        None, description=f"Comentario opcional (máximo {MAX_RATING_COMMENT_LENGTH} caracteres)"
+    )
+
+
+class RateTicketResponse(BaseModel):
+    ticket: TicketResponse
+    rating: TicketRatingResponse
+
+
 class TicketDetailResponse(TicketResponse):
     """Detalle del ticket (W-05 y W-07): datos completos, nombres y comentarios visibles para el usuario."""
 
@@ -364,6 +402,9 @@ class TicketDetailResponse(TicketResponse):
     assigned_analyst_name: str | None
     assigned_specialist_name: str | None = None
     sla: SlaResponse | None = None
+    latest_rating: TicketRatingResponse | None = Field(
+        None, description="Última calificación del colaborador (US18); null si aún no calificó"
+    )
     comments: list[CommentResponse]
     self_service_recommendation: SelfServiceRecommendationResponse | None = Field(
         None,
@@ -403,6 +444,7 @@ class TicketDetailResponse(TicketResponse):
                 names.get(ticket.assigned_specialist_id) if ticket.assigned_specialist_id else None
             ),
             sla=SlaResponse.from_evaluation(detail.sla),
+            latest_rating=TicketRatingResponse.from_domain(ticket.latest_rating),
             comments=comments,
             self_service_recommendation=recommendation,
         )
