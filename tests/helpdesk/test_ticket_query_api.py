@@ -87,10 +87,10 @@ def make_ticket(db_session, people):
 
 # --- GET /tickets/queue ---------------------------------------------------------------------------------------
 
-def test_my_queue_lists_only_my_active_tickets_by_priority(api_client, people, make_ticket):
+def test_my_queue_lists_only_my_active_tickets_by_priority(api_client, db_session, people, make_ticket):
     low = make_ticket("Impresora", status=S.ASSIGNED_L1, priority=TicketPriority.LOW, assigned="analyst")
     critical = make_ticket("ERP caído", status=S.ASSIGNED_L1, priority=TicketPriority.CRITICAL, assigned="analyst")
-    high_old = make_ticket("VPN antigua", status=S.ESCALATED_L2, priority=TicketPriority.HIGH, assigned="analyst", minutes=-60)
+    escalated = make_ticket("VPN antigua", status=S.ESCALATED_L2, priority=TicketPriority.HIGH, assigned="analyst", minutes=-60)
     high_new = make_ticket("VPN nueva", status=S.REOPENED, priority=TicketPriority.HIGH, assigned="analyst")
     make_ticket("De otra analista", status=S.ASSIGNED_L1, assigned="other_analyst")
     make_ticket("Ya resuelto", status=S.RESOLVED, assigned="analyst")
@@ -99,8 +99,17 @@ def test_my_queue_lists_only_my_active_tickets_by_priority(api_client, people, m
 
     assert response.status_code == 200, response.text
     body = response.json()
-    assert [t["id"] for t in body["items"]] == [str(x.id) for x in (critical, high_old, high_new, low)]
-    assert body["total"] == 4 and body["total_pages"] == 1
+    # D20: el escalado ya no es del L1 aunque conserve assigned_analyst_id (para la devolución)
+    assert [t["id"] for t in body["items"]] == [str(x.id) for x in (critical, high_new, low)]
+    assert body["total"] == 3 and body["total_pages"] == 1
+
+    # ...y pasa a "Mi cola" del especialista solo cuando lo toma
+    specialist = people["headers"]["specialist"]
+    assert api_client.get("/api/v1/tickets/queue", headers=specialist).json()["total"] == 0
+    assert api_client.post(f"/api/v1/tickets/{escalated.id}/claim", headers=specialist).status_code == 200
+    mine = api_client.get("/api/v1/tickets/queue", headers=specialist).json()
+    assert [t["id"] for t in mine["items"]] == [str(escalated.id)]
+    assert mine["items"][0]["assigned_specialist_name"] == "Especialista Demo"
 
 
 def test_unassigned_tab_shows_tickets_waiting_for_an_analyst(api_client, people, make_ticket):
