@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from app.analytics.application.audit_log_service import MAX_AUDIT_EXPORT_ROWS, AuditLogService
 from app.analytics.application.knowledge_gap_service import KnowledgeGapService
 from app.analytics.application.metrics_service import MetricsService
+from app.analytics.application.report_export_service import ReportExportService
 from app.analytics.application.reporting import ExportedFile
 from app.analytics.domain.export_format import ExportFormat
 from app.analytics.domain.knowledge_gap import KnowledgeGapStatus
@@ -22,6 +23,7 @@ from app.analytics.interfaces.rest.dependencies import (
     get_audit_log_service,
     get_knowledge_gap_service,
     get_metrics_service,
+    get_report_export_service,
 )
 from app.analytics.interfaces.rest.schemas import (
     AuditIntegrityVerificationResponse,
@@ -640,3 +642,103 @@ def get_metrics(
 ) -> MetricsResponse:
     view = service.metrics(current_user.workspace_id, start=start_date, end=end_date, department=department)
     return MetricsResponse.from_view(view)
+
+
+# --- Exportación de reportes personalizados (US23, T108) ------------------------------------------------------
+def _export_responses(instance: str, media: str, detail_no_data: str) -> dict[int | str, dict[str, Any]]:
+    return {
+        200: {
+            "description": "Archivo (attachment) o, con `as_base64=true`, JSON con el archivo en Base64.",
+            "content": {media: {"schema": {"type": "string", "format": "binary"}}},
+        },
+        400: {
+            "description": "Rango de fechas inválido, filtro fuera del catálogo o demasiadas filas.",
+            "content": _problem_example(
+                "invalid-date-range", "Solicitud no válida", 400,
+                "La fecha inicial no puede ser posterior a la fecha final.", instance=instance,
+            ),
+        },
+        401: {"description": "Sin token o token inválido."},
+        403: {
+            "description": "Requiere analytics:read (Líder de TI).",
+            "content": _problem_example(
+                "forbidden", "Acceso denegado", 403, "Tu rol no tiene el permiso requerido: analytics:read.",
+                instance=instance,
+            ),
+        },
+        404: {
+            "description": "El periodo no tiene registros: no se genera un archivo vacío (US23 escenario 3).",
+            "content": _problem_example("no-data", "Recurso no encontrado", 404, detail_no_data, instance=instance),
+        },
+        422: {"description": "Parámetro con formato inválido (fecha AAAA-MM-DD)."},
+    }
+
+
+@router.get(
+    "/analytics/exports/tickets.csv",
+    summary="Exportar tickets a CSV",
+    description=(
+        "Detalle de los tickets **registrados** en el periodo (`start_date`..`end_date`, por defecto últimos 30 días) "
+        "con filtros opcionales `department`, `status`, `priority` y `category`, para herramientas de BI (US23 "
+        "escenario 1). Columnas: código, asunto, estado, prioridad, categoría, impacto, nivel, departamento, "
+        "colaborador, analista, grupo L2, fechas de registro/resolución/cierre, horas de resolución, SLA y si se "
+        "cumplió, y estrellas de la última calificación. UTF-8 con BOM y protegido contra inyección de fórmulas. "
+        "Máximo 20 000 filas. Sin tickets responde 404 `no-data`. Registra `ReportExported`. Requiere `analytics:read`."
+    ),
+    response_class=Response,
+    responses=_export_responses(
+        "/api/v1/analytics/exports/tickets.csv", "text/csv",
+        "No existen tickets para el periodo y filtros seleccionados; no se generó el archivo.",
+    ),
+)
+def export_tickets_csv(
+    start_date: date | None = Query(None, description="Fecha inicial inclusiva (AAAA-MM-DD)."),
+    end_date: date | None = Query(None, description="Fecha final inclusiva (AAAA-MM-DD)."),
+    department: str | None = Query(None, max_length=100, description="Departamento del colaborador."),
+    status: str | None = Query(None, max_length=30, description="Estado del ticket (p. ej. CLOSED)."),
+    priority: str | None = Query(None, max_length=10, description="LOW, MEDIUM, HIGH o CRITICAL."),
+    category: str | None = Query(None, max_length=30, description="Red/VPN, Correo, Accesos, Hardware, Software u Otro."),
+    as_base64: bool = Query(False, description="true devuelve JSON con el archivo en Base64 (para Appsmith)."),
+    current_user: CurrentUser = Depends(require_permission(Permission.ANALYTICS_READ)),
+    service: ReportExportService = Depends(get_report_export_service),
+) -> Response:
+    exported = service.export_tickets_csv(
+        current_user.workspace_id,
+        exported_by=current_user.id,
+        start=start_date,
+        end=end_date,
+        department=department,
+        status=status,
+        priority=priority,
+        category=category,
+    )
+    return file_response(exported, as_base64)
+
+
+@router.get(
+    "/analytics/exports/metrics.pdf",
+    summary="Exportar el informe de indicadores a PDF",
+    description=(
+        "Informe ejecutivo con los mismos indicadores de `GET /analytics/metrics` para el periodo y departamento: "
+        "resumen de KPIs (MTTR, FCR, deflexión, SLA, escalamiento, reapertura, CSAT y ROI), desgloses por categoría, "
+        "prioridad, estado y departamento, y evolución semanal (US23 escenario 2). Sin datos responde 404 `no-data` "
+        "(escenario 3). Registra `ReportExported`. Requiere `analytics:read`."
+    ),
+    response_class=Response,
+    responses=_export_responses(
+        "/api/v1/analytics/exports/metrics.pdf", "application/pdf",
+        "No existen indicadores para el periodo y filtros seleccionados; no se generó el archivo.",
+    ),
+)
+def export_metrics_pdf(
+    start_date: date | None = Query(None, description="Fecha inicial inclusiva (AAAA-MM-DD)."),
+    end_date: date | None = Query(None, description="Fecha final inclusiva (AAAA-MM-DD)."),
+    department: str | None = Query(None, max_length=100, description="Departamento del colaborador."),
+    as_base64: bool = Query(False, description="true devuelve JSON con el archivo en Base64 (para Appsmith)."),
+    current_user: CurrentUser = Depends(require_permission(Permission.ANALYTICS_READ)),
+    service: ReportExportService = Depends(get_report_export_service),
+) -> Response:
+    exported = service.export_metrics_pdf(
+        current_user.workspace_id, exported_by=current_user.id, start=start_date, end=end_date, department=department
+    )
+    return file_response(exported, as_base64)

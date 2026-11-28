@@ -99,6 +99,39 @@ class ILowConfidenceAlertReader(ABC):
         """Umbral de fundamentación vigente del workspace (US07), para mostrarlo junto al análisis."""
 
 
+@dataclass(frozen=True)
+class TicketExportFilter:
+    """Filtros de la exportación de tickets (US23, T108). El periodo aplica a la fecha de registro."""
+
+    period: DateRange
+    department: str | None = None
+    status: str | None = None
+    priority: str | None = None
+    category: str | None = None
+
+    def as_dict(self) -> dict[str, str | None]:
+        return {"department": self.department, "status": self.status, "priority": self.priority, "category": self.category}
+
+
+@dataclass(frozen=True)
+class TicketExportRow:
+    code: str
+    title: str
+    status: str
+    priority: str
+    category: str | None
+    impact_level: str
+    current_tier: str
+    department: str | None
+    reporter_name: str | None
+    assigned_analyst_name: str | None
+    escalated_group: str | None
+    created_at: datetime
+    resolved_at: datetime | None
+    closed_at: datetime | None
+    rating_stars: int | None
+
+
 class IHelpdeskMetricsReader(ABC):
     """Puerto ACL de solo lectura hacia Helpdesk e IAM para los indicadores (TS05, US20, T103)."""
 
@@ -109,6 +142,12 @@ class IHelpdeskMetricsReader(ABC):
     @abstractmethod
     def rating_stars(self, workspace_id: uuid.UUID, period: "DateRange", department: str | None) -> list[int]:
         """Estrellas de las calificaciones registradas en el periodo (US18)."""
+
+    def ticket_export_rows(
+        self, workspace_id: uuid.UUID, criteria: TicketExportFilter, *, limit: int
+    ) -> tuple[list[TicketExportRow], int]:
+        """Tickets registrados en el periodo con los filtros, ordenados por fecha; ([], total) si total > limit (US23)."""
+        raise NotImplementedError
 
     @abstractmethod
     def departments(self, workspace_id: uuid.UUID) -> list[str]:

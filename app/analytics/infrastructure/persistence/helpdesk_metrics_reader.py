@@ -8,7 +8,7 @@ import uuid
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.analytics.application.ports import IHelpdeskMetricsReader
+from app.analytics.application.ports import IHelpdeskMetricsReader, TicketExportFilter, TicketExportRow
 from app.analytics.domain.metrics import DateRange, TicketFact
 
 _FACTS = """
@@ -32,6 +32,19 @@ _RATINGS = """
     WHERE r.workspace_id = :ws AND r.created_at >= :start AND r.created_at < :end
 """
 _DEPARTMENT = " AND lower(u.department) = lower(:dept)"
+_EXPORT_FROM = """
+    FROM helpdesk_tickets t
+    JOIN iam_users u ON u.id = t.reporter_id
+    LEFT JOIN iam_users a ON a.id = t.assigned_analyst_id
+    WHERE t.workspace_id = :ws AND t.created_at >= :start AND t.created_at < :end
+"""
+_EXPORT_SELECT = """
+    SELECT t.ticket_number, t.title, t.status, t.priority, t.category, t.impact_level, t.current_tier,
+           u.department, u.full_name AS reporter_name, a.full_name AS analyst_name, t.escalated_group,
+           t.created_at, t.resolved_at, t.closed_at,
+           (SELECT r.stars FROM helpdesk_ticket_ratings r WHERE r.ticket_id = t.id
+            ORDER BY r.created_at DESC LIMIT 1) AS rating_stars
+"""
 
 
 class SqlAlchemyHelpdeskMetricsReader(IHelpdeskMetricsReader):
@@ -87,3 +100,38 @@ class SqlAlchemyHelpdeskMetricsReader(IHelpdeskMetricsReader):
 
         reader = WorkspaceSettingsReader(SqlAlchemyWorkspaceSettingsRepository(self._session))
         return reader.rules_for(workspace_id).sla_hours_by_priority
+
+    def ticket_export_rows(
+        self, workspace_id: uuid.UUID, criteria: TicketExportFilter, *, limit: int
+    ) -> tuple[list[TicketExportRow], int]:
+        params = self._params(workspace_id, criteria.period, criteria.department)
+        where = _EXPORT_FROM + (_DEPARTMENT if criteria.department else "")
+        for name in ("status", "priority", "category"):
+            value = getattr(criteria, name)
+            if value is not None:
+                where += f" AND t.{name} = :{name}"
+                params[name] = value
+        total = int(self._session.scalar(text("SELECT count(*) " + where), params) or 0)
+        if total == 0 or total > limit:
+            return [], total
+        rows = self._session.execute(text(_EXPORT_SELECT + where + " ORDER BY t.created_at, t.ticket_number"), params).all()
+        return [
+            TicketExportRow(
+                code=f"TK-{int(r.ticket_number):04d}",
+                title=r.title,
+                status=str(r.status),
+                priority=str(r.priority),
+                category=r.category,
+                impact_level=str(r.impact_level),
+                current_tier=str(r.current_tier),
+                department=r.department,
+                reporter_name=r.reporter_name,
+                assigned_analyst_name=r.analyst_name,
+                escalated_group=r.escalated_group,
+                created_at=r.created_at,
+                resolved_at=r.resolved_at,
+                closed_at=r.closed_at,
+                rating_stars=int(r.rating_stars) if r.rating_stars is not None else None,
+            )
+            for r in rows
+        ], total
