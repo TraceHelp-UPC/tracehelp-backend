@@ -4,6 +4,7 @@ Métricas, auditoría, trazabilidad, verificación de integridad, ROI y reportes
 Las rutas se montan bajo /api/v1 en app/main.py.
 """
 import uuid
+from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Depends, Path, Query, Response
@@ -11,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.analytics.application.audit_log_service import MAX_AUDIT_EXPORT_ROWS, AuditLogService
 from app.analytics.application.knowledge_gap_service import KnowledgeGapService
+from app.analytics.application.metrics_service import MetricsService
 from app.analytics.application.reporting import ExportedFile
 from app.analytics.domain.export_format import ExportFormat
 from app.analytics.domain.knowledge_gap import KnowledgeGapStatus
@@ -19,6 +21,7 @@ from app.analytics.interfaces.rest.dependencies import (
     audit_log_filter,
     get_audit_log_service,
     get_knowledge_gap_service,
+    get_metrics_service,
 )
 from app.analytics.interfaces.rest.schemas import (
     AuditIntegrityVerificationResponse,
@@ -27,6 +30,7 @@ from app.analytics.interfaces.rest.schemas import (
     KnowledgeGapAnalysisResponse,
     KnowledgeGapPageResponse,
     KnowledgeGapResponse,
+    MetricsResponse,
     TicketAuditTraceResponse,
     UpdateKnowledgeGapRequest,
 )
@@ -566,3 +570,73 @@ def update_knowledge_gap(
         current_user.workspace_id, gap_id, body.status, changed_by=current_user.id, note=body.note
     )
     return KnowledgeGapResponse.from_domain(gap, service.display_names({current_user.id}))
+
+
+# --- Métricas consolidadas (TS05, US20, T103) -----------------------------------------------------------------
+_METRICS_INSTANCE = "/api/v1/analytics/metrics"
+_METRICS_EXAMPLE = {
+    "period": {"start_date": "2026-10-29", "end_date": "2026-11-27", "days": 30},
+    "department": None,
+    "has_data": True,
+    "message": None,
+    "kpis": {
+        "total_tickets": 72, "resolved_tickets": 60, "open_tickets": 9, "mttr_hours": 6.4, "fcr_rate": 78.6,
+        "deflection_rate": 30.0, "escalation_rate": 12.5, "reopen_rate": 4.2, "sla_compliance_rate": 88.3,
+        "csat_average": 4.3, "csat_responses": 41, "satisfaction_rate": 82.9,
+    },
+    "roi": {
+        "deflected_tickets": 18, "hours_saved": 6.0, "estimated_savings": 360.0, "currency": "USD",
+        "assumptions": {"cost_per_l1_ticket": 22.0, "cost_per_self_service_ticket": 2.0, "minutes_per_ticket": 20},
+    },
+    "breakdown": {
+        "by_status": [{"key": "CLOSED", "count": 50}],
+        "by_priority": [{"key": "MEDIUM", "count": 30}],
+        "by_category": [{"key": "Red/VPN", "count": 20}],
+        "by_department": [{"key": "Finanzas", "count": 25}],
+    },
+    "trend": [{"date": "2026-11-27", "created": 3, "resolved": 2}],
+    "available_departments": ["Finanzas", "Operaciones", "Ventas"],
+    "generated_at": "2026-11-27T15:00:00Z",
+}
+
+
+@router.get(
+    "/analytics/metrics",
+    response_model=MetricsResponse,
+    summary="Métricas consolidadas del dashboard ejecutivo",
+    description=(
+        "Calcula para el periodo (`start_date`..`end_date`, inclusivo, por defecto los últimos 30 días; máximo 366 "
+        "días) el volumen, MTTR, FCR, tasa de deflexión, escalamiento, reapertura, cumplimiento de SLA (US08), CSAT "
+        "(US18) y el ahorro estimado (ROI), más desgloses y la serie diaria. `department` filtra por el departamento "
+        "del colaborador que reportó. Sin tickets en el periodo responde 200 con `has_data=false` y `message` "
+        "(US20 escenario 3). Requiere `analytics:read` (TS05 escenario 3: 403)."
+    ),
+    responses={
+        200: {"content": {"application/json": {"example": _METRICS_EXAMPLE}}},
+        400: {
+            "description": "La fecha inicial es posterior a la final o el periodo supera 366 días (invalid-date-range).",
+            "content": _problem_example(
+                "invalid-date-range", "Solicitud no válida", 400,
+                "La fecha inicial no puede ser posterior a la fecha final.", instance=_METRICS_INSTANCE,
+            ),
+        },
+        401: {"description": "Sin token o token inválido."},
+        403: {
+            "description": "El rol no tiene permisos ejecutivos (analytics:read).",
+            "content": _problem_example(
+                "forbidden", "Acceso denegado", 403, "Tu rol no tiene el permiso requerido: analytics:read.",
+                instance=_METRICS_INSTANCE,
+            ),
+        },
+        422: {"description": "Fecha con formato inválido (usa AAAA-MM-DD)."},
+    },
+)
+def get_metrics(
+    start_date: date | None = Query(None, description="Fecha inicial inclusiva (AAAA-MM-DD, UTC)."),
+    end_date: date | None = Query(None, description="Fecha final inclusiva (AAAA-MM-DD, UTC)."),
+    department: str | None = Query(None, max_length=100, description="Departamento del colaborador que reportó."),
+    current_user: CurrentUser = Depends(require_permission(Permission.ANALYTICS_READ)),
+    service: MetricsService = Depends(get_metrics_service),
+) -> MetricsResponse:
+    view = service.metrics(current_user.workspace_id, start=start_date, end=end_date, department=department)
+    return MetricsResponse.from_view(view)

@@ -1,6 +1,6 @@
 """Esquemas Pydantic de respuesta para el contexto Analytics (US15, T36; US21, T96)."""
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -353,3 +353,120 @@ class UpdateKnowledgeGapRequest(BaseModel):
 
     status: KnowledgeGapStatus = Field(..., description="OPEN, DOCUMENTED o DISMISSED")
     note: str | None = Field(None, max_length=500, description="Comentario opcional del líder")
+
+
+# ----------------------------------------------------------------------------- métricas (TS05, US20, T103)
+class MetricsPeriodResponse(BaseModel):
+    start_date: date
+    end_date: date
+    days: int
+
+
+class MetricsKpisResponse(BaseModel):
+    total_tickets: int = Field(..., description="Tickets registrados en el periodo")
+    resolved_tickets: int = Field(..., description="Tickets resueltos en el periodo")
+    open_tickets: int = Field(..., description="Tickets del periodo que siguen activos")
+    mttr_hours: float | None = Field(None, description="Tiempo medio de resolución en horas")
+    fcr_rate: float | None = Field(None, description="% resueltos por soporte sin escalar ni reabrir")
+    deflection_rate: float | None = Field(None, description="% resueltos por autoservicio")
+    escalation_rate: float | None = Field(None, description="% del volumen escalado a L2")
+    reopen_rate: float | None = Field(None, description="% del volumen reabierto")
+    sla_compliance_rate: float | None = Field(None, description="% resueltos dentro del SLA (US08)")
+    csat_average: float | None = Field(None, description="Promedio de estrellas (1-5) de las calificaciones")
+    csat_responses: int = Field(..., description="Calificaciones registradas en el periodo")
+    satisfaction_rate: float | None = Field(None, description="% de calificaciones con 4 o 5 estrellas")
+
+
+class RoiAssumptionsResponse(BaseModel):
+    cost_per_l1_ticket: float
+    cost_per_self_service_ticket: float
+    minutes_per_ticket: int
+
+
+class RoiResponse(BaseModel):
+    deflected_tickets: int
+    hours_saved: float
+    estimated_savings: float
+    currency: str = Field(..., examples=["USD"])
+    assumptions: RoiAssumptionsResponse
+
+
+class BreakdownItem(BaseModel):
+    key: str
+    count: int
+
+
+class MetricsBreakdownResponse(BaseModel):
+    by_status: list[BreakdownItem]
+    by_priority: list[BreakdownItem]
+    by_category: list[BreakdownItem]
+    by_department: list[BreakdownItem]
+
+
+class TrendPoint(BaseModel):
+    date: date
+    created: int
+    resolved: int
+
+
+class MetricsResponse(BaseModel):
+    """Indicadores consolidados del periodo para el Dashboard ejecutivo D-01 (TS05, US20)."""
+
+    period: MetricsPeriodResponse
+    department: str | None = None
+    has_data: bool = Field(..., description="false si el periodo no tiene tickets (US20 escenario 3)")
+    message: str | None = Field(None, description="Mensaje para mostrar cuando has_data es false")
+    kpis: MetricsKpisResponse
+    roi: RoiResponse
+    breakdown: MetricsBreakdownResponse
+    trend: list[TrendPoint]
+    available_departments: list[str]
+    generated_at: datetime
+
+    @classmethod
+    def from_view(cls, view) -> "MetricsResponse":
+        m = view.metrics
+
+        def items(counter: dict[str, int]) -> list[BreakdownItem]:
+            return [BreakdownItem(key=k, count=v) for k, v in counter.items()]
+
+        return cls(
+            period=MetricsPeriodResponse(start_date=m.period.start, end_date=m.period.end, days=m.period.days),
+            department=m.department,
+            has_data=m.has_data,
+            message=m.message,
+            kpis=MetricsKpisResponse(
+                total_tickets=m.total_tickets,
+                resolved_tickets=m.resolved_tickets,
+                open_tickets=m.open_tickets,
+                mttr_hours=m.mttr_hours,
+                fcr_rate=m.fcr_rate,
+                deflection_rate=m.deflection_rate,
+                escalation_rate=m.escalation_rate,
+                reopen_rate=m.reopen_rate,
+                sla_compliance_rate=m.sla_compliance_rate,
+                csat_average=m.csat_average,
+                csat_responses=m.csat_responses,
+                satisfaction_rate=m.satisfaction_rate,
+            ),
+            roi=RoiResponse(
+                deflected_tickets=m.roi.deflected_tickets,
+                hours_saved=m.roi.hours_saved,
+                estimated_savings=m.roi.estimated_savings,
+                currency=m.roi.assumptions.currency,
+                assumptions=RoiAssumptionsResponse(
+                    cost_per_l1_ticket=m.roi.assumptions.cost_per_l1_ticket,
+                    cost_per_self_service_ticket=m.roi.assumptions.cost_per_self_service_ticket,
+                    minutes_per_ticket=m.roi.assumptions.minutes_per_ticket,
+                ),
+            ),
+            breakdown=MetricsBreakdownResponse(
+                by_status=items(m.by_status),
+                by_priority=items(m.by_priority),
+                by_category=items(m.by_category),
+                by_department=items(m.by_department),
+            ),
+            trend=[TrendPoint(**point) for point in m.trend],
+            available_departments=view.available_departments,
+            generated_at=view.generated_at,
+        )
