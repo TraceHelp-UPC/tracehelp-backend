@@ -2,6 +2,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 
 from app.helpdesk.domain.sla import SlaPolicy
 from app.helpdesk.domain.workload_assignment import AnalystWorkload
@@ -159,3 +160,23 @@ class IAnalystWorkloadReader(ABC):
     @abstractmethod
     def lock_workspace_assignment(self, workspace_id: uuid.UUID) -> None:
         """Serializa las asignaciones automáticas del workspace hasta el fin de la transacción."""
+
+
+@dataclass(frozen=True)
+class InactiveTicketCandidate:
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    analyst_id: uuid.UUID
+    last_activity_at: "datetime"
+
+
+class IInactiveTicketReader(ABC):
+    """Puerto de lectura para el job de liberación por inactividad (US16, T73)."""
+
+    @abstractmethod
+    def candidates(self, idle_since: "datetime") -> list[InactiveTicketCandidate]:
+        """Tickets ASSIGNED_L1 cuya última actividad del analista es anterior a `idle_since` (todos los workspaces)."""
+
+    @abstractmethod
+    def lock_if_still_assigned(self, ticket_id: uuid.UUID, analyst_id: uuid.UUID) -> bool:
+        """Bloquea la fila (FOR UPDATE SKIP LOCKED) si sigue ASSIGNED_L1 con el mismo analista; False si no."""

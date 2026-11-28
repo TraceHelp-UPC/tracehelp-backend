@@ -500,6 +500,14 @@ class AuditEventHandler:
                 "has_triage_snapshot": bool(getattr(event, "has_triage_snapshot", False)),
                 "reason": self._mask_text(getattr(event, "reason", None)),
             }
+        elif event_type == "TicketReleasedForInactivity":
+            entity_type = "ticket"
+            entity_id = ticket_id
+            detail = {
+                "previous_analyst_id": str(getattr(event, "previous_analyst_id", "")),
+                "inactive_minutes": getattr(event, "inactive_minutes", None),
+                "threshold_minutes": getattr(event, "threshold_minutes", None),
+            }
         elif event_type in {"TicketClaimedBySpecialist", "TicketClaimReleased"}:
             actor_id = getattr(event, "specialist_id", None)
             entity_type = "ticket"

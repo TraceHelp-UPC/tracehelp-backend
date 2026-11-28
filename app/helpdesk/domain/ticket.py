@@ -16,6 +16,7 @@ from app.helpdesk.domain.events import (
     TicketClassificationCorrected,
     TicketEscalated,
     TicketRegistered,
+    TicketReleasedForInactivity,
     TicketReturnedToL1,
     TicketStatusChanged,
 )
@@ -362,6 +363,32 @@ class Ticket(AggregateRoot):
                 previous_status=TicketStatus.PENDING_ASSIGNMENT.value,
                 new_status=TicketStatus.ASSIGNED_L1.value,
                 active_tickets=active_tickets,
+            )
+        )
+
+    def release_for_inactivity(self, *, inactive_minutes: int, threshold_minutes: int) -> None:
+        """El sistema libera un ticket ASSIGNED_L1 sin actividad del analista (US16 escenario 2, T73).
+
+        Vuelve a PENDING_ASSIGNMENT (TicketStatusChanged con previous_assignee_id) para que la asignación automática
+        lo entregue a otro analista, y emite TicketReleasedForInactivity.
+        """
+        if self.status is not TicketStatus.ASSIGNED_L1 or self.assigned_analyst_id is None:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se liberan por inactividad tickets ASSIGNED_L1 con analista (estado actual: {self.status.value})."
+            )
+        analyst_id = self.assigned_analyst_id
+        self.change_status(
+            TicketStatus.PENDING_ASSIGNMENT,
+            changed_by=None,
+            reason=f"Liberado por inactividad del analista ({inactive_minutes} min sin actividad)",
+        )
+        self.record_event(
+            TicketReleasedForInactivity(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                previous_analyst_id=analyst_id,
+                inactive_minutes=inactive_minutes,
+                threshold_minutes=threshold_minutes,
             )
         )
 
