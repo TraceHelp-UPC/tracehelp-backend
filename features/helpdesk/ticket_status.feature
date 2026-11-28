@@ -3,8 +3,11 @@ Feature: Ticket lifecycle state machine
   I want ticket status changes to follow the defined lifecycle
   So that no incident skips a stage or is closed without the collaborator's confirmation
 
+  # US16 (T72): esta feature prueba la máquina de estados manual; la asignación automática se apaga para que un
+  # ticket que pasa a PENDING_ASSIGNMENT no sea asignado solo a un analista disponible.
   Background:
     Given a workspace with users for every role
+    And automatic assignment is disabled in the workspace
     And a ticket reported by the collaborator
 
   Scenario: Analyst takes a ticket from the queue
