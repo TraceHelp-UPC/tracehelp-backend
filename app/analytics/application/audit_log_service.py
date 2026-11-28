@@ -518,6 +518,16 @@ class AuditEventHandler:
                 "escalated_group": getattr(event, "escalated_group", None),
                 "reason": self._mask_text(getattr(event, "reason", None)),
             }
+        elif event_type == "KnowledgeGapDetected":
+            entity_type = "knowledge_gap"
+            entity_id = getattr(event, "gap_id", None)
+            ticket_id = None
+            detail = {
+                "topic_key": str(getattr(event, "topic_key", "")),
+                "label": str(getattr(event, "label", "")),
+                "occurrences": getattr(event, "occurrences", None),
+                "avg_best_score": getattr(event, "avg_best_score", None),
+            }
         elif event_type == "ReportExported":
             actor_id = getattr(event, "exported_by", None)
             entity_type = "report"

@@ -15,3 +15,15 @@ class ReportExported(DomainEvent):
     format: str  # "csv" | "pdf"
     row_count: int
     filters: dict[str, str | None] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, kw_only=True)
+class KnowledgeGapDetected(DomainEvent):
+    """Un tema alcanzó el mínimo de consultas sin evidencia y es candidato a nueva documentación (US22, T100)."""
+
+    workspace_id: uuid.UUID
+    gap_id: uuid.UUID
+    topic_key: str
+    label: str
+    occurrences: int
+    avg_best_score: float | None = None

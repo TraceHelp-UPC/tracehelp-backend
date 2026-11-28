@@ -8,6 +8,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
 
+from app.analytics.domain.knowledge_gap import LowConfidenceAlert
+
 
 @dataclass(frozen=True)
 class TicketTraceSummary:
@@ -75,3 +77,22 @@ class ITicketTraceReader(ABC):
     @abstractmethod
     def get_users_by_ids(self, user_ids: set[uuid.UUID]) -> dict[uuid.UUID, UserIdentity]:
         """Resuelve nombre completo y rol para un conjunto de identificadores de usuario."""
+
+
+class ILowConfidenceAlertReader(ABC):
+    """Puerto ACL de solo lectura: tickets que el motor RAG no pudo fundamentar (US22, T100).
+
+    Fuentes: entradas LowConfidenceAlertRaised de la bitácora y diagnósticos con confidence_level LOW_CONFIDENCE.
+    """
+
+    @abstractmethod
+    def alerts_since(self, workspace_id: uuid.UUID, since: datetime) -> list["LowConfidenceAlert"]:
+        """Alertas con ticket asociado desde `since` (una por ticket)."""
+
+    @abstractmethod
+    def active_workspace_ids(self) -> list[uuid.UUID]:
+        """Workspaces activos (el job periódico los analiza uno por uno)."""
+
+    @abstractmethod
+    def similarity_threshold(self, workspace_id: uuid.UUID) -> float:
+        """Umbral de fundamentación vigente del workspace (US07), para mostrarlo junto al análisis."""

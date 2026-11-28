@@ -10,15 +10,25 @@ from fastapi import APIRouter, Depends, Path, Query, Response
 from fastapi.responses import JSONResponse
 
 from app.analytics.application.audit_log_service import MAX_AUDIT_EXPORT_ROWS, AuditLogService
+from app.analytics.application.knowledge_gap_service import KnowledgeGapService
 from app.analytics.application.reporting import ExportedFile
 from app.analytics.domain.export_format import ExportFormat
+from app.analytics.domain.knowledge_gap import KnowledgeGapStatus
 from app.analytics.domain.repositories import AuditLogFilter
-from app.analytics.interfaces.rest.dependencies import audit_log_filter, get_audit_log_service
+from app.analytics.interfaces.rest.dependencies import (
+    audit_log_filter,
+    get_audit_log_service,
+    get_knowledge_gap_service,
+)
 from app.analytics.interfaces.rest.schemas import (
     AuditIntegrityVerificationResponse,
     AuditLogPageResponse,
     ExportedFileResponse,
+    KnowledgeGapAnalysisResponse,
+    KnowledgeGapPageResponse,
+    KnowledgeGapResponse,
     TicketAuditTraceResponse,
+    UpdateKnowledgeGapRequest,
 )
 from app.iam.domain.permissions import Permission
 from app.iam.interfaces.rest.auth_dependencies import CurrentUser, require_permission
@@ -441,3 +451,118 @@ def get_ticket_audit_trace(
 ) -> TicketAuditTraceResponse:
     view = service.ticket_trace(current_user.workspace_id, ticket_id)
     return TicketAuditTraceResponse.from_view(view)
+
+
+# --- Brechas de conocimiento (US22, T100) ---------------------------------------------------------------------
+_GAPS_INSTANCE = "/api/v1/analytics/knowledge-gaps"
+_GAP_EXAMPLE = {
+    "id": "5b8c1f0e-1234-4abc-9def-0123456789ab",
+    "topic_key": "red/vpn|vpn corporativa",
+    "label": "Red/VPN · VPN corporativa",
+    "category": "Red/VPN",
+    "keyword": "vpn corporativa",
+    "occurrences": 4,
+    "avg_best_score": 0.4213,
+    "min_best_score": 0.3512,
+    "is_candidate": True,
+    "status": "OPEN",
+    "status_note": None,
+    "status_changed_at": None,
+    "status_changed_by_name": None,
+    "first_seen_at": "2026-11-03T14:10:00Z",
+    "last_seen_at": "2026-11-26T09:42:00Z",
+    "analyzed_at": "2026-11-27T03:00:00Z",
+    "sample_tickets": [
+        {
+            "ticket_id": "6f1c2a3b-8d4e-4f10-9a7b-2c3d4e5f6a7b",
+            "code": "TK-0042",
+            "title": "VPN corporativa devuelve error 812",
+            "best_score": 0.3512,
+            "occurred_at": "2026-11-26T09:42:00Z",
+        }
+    ],
+}
+_GAPS_COMMON = {
+    401: {"description": "Sin token o token inválido.", "content": _problem_example("unauthorized", "No autenticado", 401, "Token no válido o vencido.", instance=_GAPS_INSTANCE)},
+}
+
+
+@router.get(
+    "/analytics/knowledge-gaps",
+    response_model=KnowledgeGapPageResponse,
+    summary="Brechas de conocimiento detectadas",
+    description=(
+        "Temas con consultas que el motor RAG no pudo fundamentar con los manuales (alertas de baja confianza), "
+        "agrupados por categoría y módulo/palabra clave. Un tema es **candidato a nueva documentación** cuando se "
+        "repite al menos `min_occurrences` veces en los últimos `window_days` días. Orden: candidatos primero, más "
+        "ocurrencias y peor puntaje promedio. El análisis corre a diario (job `knowledge_gap_analysis`) o a demanda "
+        "con `POST /analytics/knowledge-gaps/analyze`. Requiere `analytics:read`."
+    ),
+    responses={
+        200: {"content": {"application/json": {"example": {"items": [_GAP_EXAMPLE], "page": 1, "size": 20, "total": 1, "total_pages": 1, "analyzed_at": "2026-11-27T03:00:00Z", "window_days": 30, "min_occurrences": 3, "similarity_threshold": 0.68}}}},
+        **_GAPS_COMMON,
+        403: {"description": "Requiere analytics:read.", "content": _problem_example("forbidden", "Acceso denegado", 403, "Tu rol no tiene el permiso requerido: analytics:read.", instance=_GAPS_INSTANCE)},
+    },
+)
+def list_knowledge_gaps(
+    status: KnowledgeGapStatus | None = Query(None, description="Filtra por estado: OPEN, DOCUMENTED o DISMISSED."),
+    only_candidates: bool = Query(False, description="true: solo candidatos a nueva documentación."),
+    include_inactive: bool = Query(False, description="true: incluye temas sin alertas en la ventana actual."),
+    page: int = Query(1, description="Número de página (empieza en 1)."),
+    size: int = Query(20, description=f"Temas por página (1 a {MAX_PAGE_SIZE})."),
+    current_user: CurrentUser = Depends(require_permission(Permission.ANALYTICS_READ)),
+    service: KnowledgeGapService = Depends(get_knowledge_gap_service),
+) -> KnowledgeGapPageResponse:
+    listing = service.search(
+        current_user.workspace_id,
+        status=status,
+        only_candidates=only_candidates,
+        include_inactive=include_inactive,
+        page=PageRequest(page=page, size=size),
+    )
+    return KnowledgeGapPageResponse.from_listing(listing)
+
+
+@router.post(
+    "/analytics/knowledge-gaps/analyze",
+    response_model=KnowledgeGapAnalysisResponse,
+    summary="Ejecutar ahora el análisis de brechas",
+    description=(
+        "Recalcula las brechas del workspace con las alertas de los últimos `window_days` días (mismo proceso que el "
+        "job diario) y registra `KnowledgeGapDetected` por cada tema que pasa a ser candidato. Requiere `analytics:read`."
+    ),
+    responses={**_GAPS_COMMON, 403: {"description": "Requiere analytics:read."}},
+)
+def analyze_knowledge_gaps(
+    current_user: CurrentUser = Depends(require_permission(Permission.ANALYTICS_READ)),
+    service: KnowledgeGapService = Depends(get_knowledge_gap_service),
+) -> KnowledgeGapAnalysisResponse:
+    return KnowledgeGapAnalysisResponse.from_analysis(service.analyze(current_user.workspace_id))
+
+
+@router.patch(
+    "/analytics/knowledge-gaps/{gap_id}",
+    response_model=KnowledgeGapResponse,
+    summary="Marcar una brecha como documentada, descartada o abierta",
+    description=(
+        "El líder indica que ya cargó o actualizó el manual (`DOCUMENTED`), que el tema no requiere manual "
+        "(`DISMISSED`) o lo reabre (`OPEN`). Si después aparecen nuevas consultas sin evidencia del mismo tema, el "
+        "siguiente análisis lo reabre automáticamente. Requiere `kb:write`."
+    ),
+    responses={
+        **_GAPS_COMMON,
+        403: {"description": "Requiere kb:write."},
+        404: {"description": "La brecha no existe en el workspace.", "content": _problem_example("knowledge-gap-not-found", "Recurso no encontrado", 404, "La brecha de conocimiento no existe.", instance=_GAPS_INSTANCE + "/5b8c1f0e-1234-4abc-9def-0123456789ab")},
+        422: {"description": "Estado no permitido o nota de más de 500 caracteres."},
+    },
+)
+def update_knowledge_gap(
+    body: UpdateKnowledgeGapRequest,
+    gap_id: uuid.UUID = Path(..., description="Identificador de la brecha."),
+    current_user: CurrentUser = Depends(require_permission(Permission.KB_WRITE)),
+    service: KnowledgeGapService = Depends(get_knowledge_gap_service),
+) -> KnowledgeGapResponse:
+    gap = service.change_status(
+        current_user.workspace_id, gap_id, body.status, changed_by=current_user.id, note=body.note
+    )
+    return KnowledgeGapResponse.from_domain(gap, service.display_names({current_user.id}))
