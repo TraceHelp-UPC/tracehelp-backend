@@ -498,6 +498,16 @@ class AuditEventHandler:
                 "has_triage_snapshot": bool(getattr(event, "has_triage_snapshot", False)),
                 "reason": self._mask_text(getattr(event, "reason", None)),
             }
+        elif event_type in {"TicketClaimedBySpecialist", "TicketClaimReleased"}:
+            actor_id = getattr(event, "specialist_id", None)
+            entity_type = "ticket"
+            entity_id = ticket_id
+            detail = {"escalated_group": getattr(event, "escalated_group", None)}
+        elif event_type == "EscalatedTicketResolved":
+            actor_id = getattr(event, "resolved_by", None)
+            entity_type = "ticket"
+            entity_id = ticket_id
+            detail = {"escalated_group": getattr(event, "escalated_group", None)}
         elif event_type == "TicketReturnedToL1":
             actor_id = getattr(event, "returned_by", None)
             entity_type = "ticket"

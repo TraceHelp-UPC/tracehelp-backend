@@ -16,6 +16,7 @@ from app.helpdesk.application.ports import (
 )
 from app.helpdesk.application.ticket_queries import IUserDirectory
 from app.iam.domain.enums import AvailabilityStatus, UserStatus
+from app.iam.domain.permissions import Permission, RolePermission
 from app.iam.domain.user import SUPPORT_ROLES
 from app.iam.infrastructure.persistence.models import UserModel
 from app.shared.domain.specialist_group import SpecialistGroup
@@ -46,6 +47,7 @@ class IamUserDirectory(IUserDirectory, IAnalystAvailabilityReader, INotification
             is_active=model.status is UserStatus.ACTIVE,
             is_support_staff=model.role in SUPPORT_ROLES,
             is_available=model.availability_status is AvailabilityStatus.AVAILABLE,
+            can_attend_l1=RolePermission.for_role(model.role).allows(Permission.TICKETS_ATTEND_L1),
         )
 
     def notification_profile(self, user_id: uuid.UUID) -> NotificationRecipientProfile | None:

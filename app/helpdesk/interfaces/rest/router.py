@@ -13,11 +13,14 @@ from app.helpdesk.application.ticket_command_service import (
     AcceptSelfServiceCommand,
     AssignTicketCommand,
     ChangeTicketStatusCommand,
+    ClaimEscalatedTicketCommand,
     CorrectTicketClassificationCommand,
     EscalateTicketCommand,
     PostMessageCommand,
     RegisterTicketCommand,
     RejectSelfServiceCommand,
+    ReleaseEscalatedClaimCommand,
+    ResolveEscalatedTicketCommand,
     ReturnToL1Command,
     TicketCommandService,
     UploadedFile,
@@ -43,6 +46,7 @@ from app.helpdesk.interfaces.rest.schemas import (
     MessageResponse,
     PostMessageRequest,
     RejectSelfServiceRequest,
+    ResolveEscalatedTicketRequest,
     ReturnToL1Request,
     TicketDetailResponse,
     TicketPageResponse,
@@ -259,6 +263,11 @@ def _actor(user: CurrentUser) -> Actor:
     "/tickets/queue",
     response_model=TicketPageResponse,
     summary="Bandeja del analista",
+    description=(
+        "Pestañas (D20): `mine` = para un analista L1 sus tickets ASSIGNED_L1/REOPENED; para un especialista L2 "
+        "los ESCALATED_L2 que tomó con `POST /claim`. `unassigned` = PENDING_ASSIGNMENT. `escalated` = "
+        "ESCALATED_L2; un especialista solo ve su grupo y los escalados sin grupo. `all` = todos los activos."
+    ),
     responses={**_PAGE_ERRORS, 403: {"description": "El rol no atiende tickets (requiere tickets:manage)"}},
 )
 def get_ticket_queue(
@@ -820,5 +829,126 @@ def return_ticket_to_l1(
             actor=_actor(current_user),
             requested_info=body.requested_info,
         )
+    )
+    return TicketResponse.from_domain(ticket)
+
+
+# --- Cola del Especialista L2: tomar, liberar y resolver (US25, T82) -------------------------------------------
+
+_CLAIMED_TICKET_EXAMPLE = {
+    **_ESCALATED_TICKET_EXAMPLE,
+    "assigned_specialist_id": "1a2b3c4d-0000-4000-8000-000000000003",
+    "specialist_claimed_at": "2026-11-20T15:10:00Z",
+}
+_RESOLVED_ESCALATED_EXAMPLE = {
+    **_CLAIMED_TICKET_EXAMPLE,
+    "status": "RESOLVED",
+    "updated_at": "2026-11-20T16:02:00Z",
+    "resolved_at": "2026-11-20T16:02:00Z",
+}
+
+
+def _l2_responses(suffix: str, ok_example: dict, *, with_400: bool = False) -> dict:
+    responses = {
+        200: {"content": {"application/json": {"example": ok_example}}},
+        401: {"description": "Token ausente o inválido"},
+        403: _problem(
+            403,
+            "ticket-status-change-forbidden",
+            "Acceso denegado",
+            "El ticket está escalado al grupo REDES.",
+            description="Sin permiso tickets:resolve_escalated o el ticket es de otro grupo",
+            instance_suffix=suffix,
+        ),
+        404: _problem(404, "ticket-not-found", "Recurso no encontrado", "El ticket no existe.", instance_suffix=suffix),
+        409: _problem(
+            409,
+            "ticket-claimed-by-another-specialist",
+            "Conflicto con el estado actual",
+            "El ticket TK-0042 ya lo tomó otro especialista; ábrelo en modo lectura o pide que lo libere.",
+            description="Otro especialista tiene tomado el ticket (D20, guarda 3)",
+            instance_suffix=suffix,
+        ),
+        422: _problem(
+            422,
+            "invalid-ticket-state-transition",
+            "Regla de negocio incumplida",
+            "Solo se puede tomar un ticket en estado ESCALATED_L2 (estado actual: ASSIGNED_L1).",
+            description="El ticket no está en ESCALATED_L2 (o el cuerpo no es válido: validation-error)",
+            instance_suffix=suffix,
+        ),
+    }
+    if with_400:
+        responses[400] = _problem(
+            400,
+            "invalid-ticket-data",
+            "Solicitud no válida",
+            "Describe la solución aplicada para resolver el ticket.",
+            instance_suffix=suffix,
+        )
+    return responses
+
+
+@router.post(
+    "/tickets/{ticket_id}/claim",
+    response_model=TicketResponse,
+    summary="Tomar un ticket escalado (Especialista L2)",
+    responses=_l2_responses("claim", _CLAIMED_TICKET_EXAMPLE),
+)
+def claim_escalated_ticket(
+    ticket_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission(Permission.TICKETS_RESOLVE_ESCALATED)),
+    service: TicketCommandService = Depends(get_ticket_command_service),
+) -> TicketResponse:
+    """El especialista toma un ticket ESCALATED_L2 de su grupo (o sin grupo) para atenderlo (US25, T82, D20).
+
+    Desde ese momento aparece en su pestaña `mine` y solo él puede resolverlo, devolverlo a L1 o liberarlo.
+    Si ya lo tenía tomado responde 200 sin cambios. Registra `TicketClaimedBySpecialist` en la bitácora.
+    """
+    return TicketResponse.from_domain(
+        service.claim_escalated(ClaimEscalatedTicketCommand(ticket_id=ticket_id, actor=_actor(current_user)))
+    )
+
+
+@router.delete(
+    "/tickets/{ticket_id}/claim",
+    response_model=TicketResponse,
+    summary="Liberar un ticket escalado (Especialista L2)",
+    responses=_l2_responses("claim", _ESCALATED_TICKET_EXAMPLE),
+)
+def release_escalated_ticket(
+    ticket_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_permission(Permission.TICKETS_RESOLVE_ESCALATED)),
+    service: TicketCommandService = Depends(get_ticket_command_service),
+) -> TicketResponse:
+    """Libera el ticket tomado para que otro especialista del grupo lo atienda (US25, T82).
+
+    Sigue en ESCALATED_L2. Si nadie lo tenía tomado responde 200 sin cambios. Registra `TicketClaimReleased`.
+    """
+    return TicketResponse.from_domain(
+        service.release_escalated_claim(ReleaseEscalatedClaimCommand(ticket_id=ticket_id, actor=_actor(current_user)))
+    )
+
+
+@router.post(
+    "/tickets/{ticket_id}/resolve-escalated",
+    response_model=TicketResponse,
+    summary="Resolver un ticket escalado (Especialista L2)",
+    responses=_l2_responses("resolve-escalated", _RESOLVED_ESCALATED_EXAMPLE, with_400=True),
+)
+def resolve_escalated_ticket(
+    ticket_id: uuid.UUID,
+    body: ResolveEscalatedTicketRequest,
+    current_user: CurrentUser = Depends(require_permission(Permission.TICKETS_RESOLVE_ESCALATED)),
+    service: TicketCommandService = Depends(get_ticket_command_service),
+) -> TicketResponse:
+    """Registra la solución del especialista (visible para el colaborador) y pasa el ticket a RESOLVED (US25 esc. 2).
+
+    Aplica las 3 guardas de D20 (permiso, grupo y reclamo). Si nadie lo había tomado, queda registrado como
+    resuelto por quien llama. Publica `TicketStatusChanged` y `EscalatedTicketResolved`, que notifica al
+    colaborador (US19). Un usuario sin rol de Especialista L2 recibe 403 (US25 esc. 3).
+    """
+    ticket = service.resolve_escalated(
+        ResolveEscalatedTicketCommand(ticket_id=ticket_id, actor=_actor(current_user), solution=body.solution)
     )
     return TicketResponse.from_domain(ticket)

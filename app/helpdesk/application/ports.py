@@ -25,6 +25,7 @@ class AnalystAssignmentCandidate:
     is_active: bool
     is_support_staff: bool
     is_available: bool
+    can_attend_l1: bool = True  # rol con tickets:attend_l1 (ANALYST_L1); los L2 no reciben tickets de la cola L1 (D20)
 
 
 class IAnalystAvailabilityReader(ABC):

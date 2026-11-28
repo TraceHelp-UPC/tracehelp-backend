@@ -6,9 +6,12 @@ from datetime import UTC, datetime
 from app.helpdesk.domain.enums import ImpactLevel, SupportTier, TicketCategory, TicketPriority, TicketStatus
 from app.helpdesk.domain import state_machine
 from app.helpdesk.domain.events import (
+    EscalatedTicketResolved,
     MessagePosted,
     SelfServiceAccepted,
     SelfServiceRejected,
+    TicketClaimedBySpecialist,
+    TicketClaimReleased,
     TicketClassificationCorrected,
     TicketEscalated,
     TicketRegistered,
@@ -18,6 +21,7 @@ from app.helpdesk.domain.events import (
 from app.helpdesk.domain.exceptions import (
     InvalidTicketDataError,
     InvalidTicketStateTransitionError,
+    TicketClaimedByAnotherSpecialistError,
     TicketClosedError,
     TicketStatusChangeForbiddenError,
 )
@@ -29,6 +33,7 @@ MAX_TITLE_LENGTH = 200
 MAX_EVIDENCES = 5
 MAX_REASON_LENGTH = 500
 MAX_MESSAGE_LENGTH = 2000  # solo aplica a los mensajes de la conversación (US26), no a add_comment (HITL)
+MAX_SOLUTION_LENGTH = 4000  # solución que registra el especialista L2 al resolver un escalado (US25, T82)
 
 # Prioridad inicial según el impacto declarado; el triaje (US27) puede ajustarla después
 PRIORITY_BY_IMPACT = {
@@ -250,6 +255,7 @@ class Ticket(AggregateRoot):
                 is_internal_note=is_internal_note,
                 ticket_status=self.status.value,
                 content_length=len(text),
+                assigned_specialist_id=self.assigned_specialist_id,
             )
         )
         return comment
@@ -289,6 +295,11 @@ class Ticket(AggregateRoot):
             self.resolved_at = None
 
         previous = self.status
+        resolves_escalated = previous is TicketStatus.ESCALATED_L2 and target is TicketStatus.RESOLVED
+        if resolves_escalated and changed_by is not None and self.assigned_specialist_id is None:
+            # Queda registrado qué especialista resolvió, aunque no hubiera tomado el ticket antes (US25, D20)
+            self.assigned_specialist_id = changed_by
+            self.specialist_claimed_at = now
         self.status = target
         self.current_tier = state_machine.TIER_BY_STATUS.get(target, self.current_tier)
         self.updated_at = now
@@ -312,6 +323,89 @@ class Ticket(AggregateRoot):
                 reason=reason,
             )
         )
+        if resolves_escalated and changed_by is not None:
+            # Lo consume la notificación al colaborador (US19) en lugar de TicketStatusChanged (US25, D08)
+            self.record_event(
+                EscalatedTicketResolved(
+                    ticket_id=self.id,
+                    workspace_id=self.workspace_id,
+                    reporter_id=self.reporter_id,
+                    resolved_by=changed_by,
+                    escalated_group=self.escalated_group.value if self.escalated_group else None,
+                )
+            )
+
+    # ------------------------------------------------------------------ atención L2 (US25, T82)
+    def ensure_claimable_by(self, specialist_id: uuid.UUID) -> None:
+        """Guarda 3 de D20: nadie más tiene el ticket tomado. Lanza 409 si lo tiene otro especialista."""
+        if self.assigned_specialist_id is not None and self.assigned_specialist_id != specialist_id:
+            code = f" {self.code}" if self.code else ""
+            raise TicketClaimedByAnotherSpecialistError(
+                f"El ticket{code} ya lo tomó otro especialista; ábrelo en modo lectura o pide que lo libere."
+            )
+
+    def _ensure_escalated(self, action: str) -> None:
+        if self.status is not TicketStatus.ESCALATED_L2:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se puede {action} un ticket en estado ESCALATED_L2 (estado actual: {self.status.value})."
+            )
+
+    def claim_escalated(self, *, specialist_id: uuid.UUID) -> bool:
+        """El especialista toma el ticket escalado. Idempotente: si ya es suyo no cambia nada y devuelve False."""
+        self._ensure_escalated("tomar")
+        self.ensure_claimable_by(specialist_id)
+        if self.assigned_specialist_id == specialist_id:
+            return False
+        now = _now()
+        self.assigned_specialist_id = specialist_id
+        self.specialist_claimed_at = now
+        self.updated_at = now
+        self.record_event(
+            TicketClaimedBySpecialist(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                specialist_id=specialist_id,
+                escalated_group=self.escalated_group.value if self.escalated_group else None,
+            )
+        )
+        return True
+
+    def release_claim(self, *, specialist_id: uuid.UUID) -> bool:
+        """El especialista libera el ticket escalado. Idempotente: sin reclamo no cambia nada y devuelve False."""
+        self._ensure_escalated("liberar")
+        self.ensure_claimable_by(specialist_id)
+        if self.assigned_specialist_id is None:
+            return False
+        self.assigned_specialist_id = None
+        self.specialist_claimed_at = None
+        self.updated_at = _now()
+        self.record_event(
+            TicketClaimReleased(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                specialist_id=specialist_id,
+                escalated_group=self.escalated_group.value if self.escalated_group else None,
+            )
+        )
+        return True
+
+    def resolve_escalated(self, *, specialist_id: uuid.UUID, solution: str) -> TicketComment:
+        """Registra la solución del especialista como respuesta visible y pasa el ticket a RESOLVED (US25 escenario 2).
+
+        Emite TicketStatusChanged y EscalatedTicketResolved (este último notifica al colaborador).
+        """
+        self._ensure_escalated("resolver como especialista")
+        self.ensure_claimable_by(specialist_id)
+        text = (solution or "").strip()
+        if not text:
+            raise InvalidTicketDataError("Describe la solución aplicada para resolver el ticket.")
+        if len(text) > MAX_SOLUTION_LENGTH:
+            raise InvalidTicketDataError(f"La solución no puede superar los {MAX_SOLUTION_LENGTH} caracteres.")
+        comment = self.add_comment(author_id=specialist_id, content=text, is_internal_note=False)
+        self.change_status(
+            TicketStatus.RESOLVED, changed_by=specialist_id, reason="Resuelto por el especialista de Nivel 2"
+        )
+        return comment
 
     def apply_triage_classification(
         self,

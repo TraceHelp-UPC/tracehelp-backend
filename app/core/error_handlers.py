@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from app.helpdesk.domain.exceptions import (
     InternalNoteNotAllowedError,
     TicketAccessDeniedError,
+    TicketClaimedByAnotherSpecialistError,
     TicketClosedError,
     TicketStatusChangeForbiddenError,
 )
@@ -30,6 +31,7 @@ STATUS_BY_EXCEPTION: dict[type[Exception], int] = {
     TicketAccessDeniedError: 403,
     InternalNoteNotAllowedError: 403,
     TicketClosedError: 409,
+    TicketClaimedByAnotherSpecialistError: 409,
     # Smart Triage
     HitlPermissionError: 403,
     DiagnosisAccessDeniedError: 403,

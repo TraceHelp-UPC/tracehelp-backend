@@ -57,6 +57,7 @@ class MessagePosted(DomainEvent):
     is_internal_note: bool
     ticket_status: str
     content_length: int
+    assigned_specialist_id: uuid.UUID | None = None  # T82: destinatario cuando el ticket está en ESCALATED_L2
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -93,6 +94,26 @@ class TicketReturnedToL1(DomainEvent):
     assigned_analyst_id: uuid.UUID | None
     escalated_group: str | None
     reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class TicketClaimedBySpecialist(DomainEvent):
+    """Un especialista L2 tomó un ticket escalado de su grupo (US25, T82)."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    specialist_id: uuid.UUID
+    escalated_group: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TicketClaimReleased(DomainEvent):
+    """El especialista L2 liberó el ticket escalado para que otro de su grupo lo tome (US25, T82)."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    specialist_id: uuid.UUID
+    escalated_group: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

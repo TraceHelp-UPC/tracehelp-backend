@@ -6,10 +6,12 @@ ni el contenido binario de las capturas.
 import re
 import uuid
 
-from sqlalchemy import Select, case, false, func, or_, select
+from sqlalchemy import Select, and_, case, false, func, or_, select
 from sqlalchemy.orm import Session, undefer
 
 from app.helpdesk.application.ticket_queries import (
+    MINE_L1_STATUSES,
+    MINE_L2_STATUSES,
     EvidenceFile,
     ITicketReadModel,
     MessageView,
@@ -65,6 +67,9 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
             TicketModel.affected_module,
             TicketModel.reporter_id,
             TicketModel.assigned_analyst_id,
+            TicketModel.escalated_group,
+            TicketModel.assigned_specialist_id,
+            TicketModel.specialist_claimed_at,
             evidence_count.label("evidence_count"),
             TicketModel.created_at,
             TicketModel.updated_at,
@@ -91,6 +96,9 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
                 created_at=r.created_at,
                 updated_at=r.updated_at,
                 category=r.category.value if r.category else None,
+                escalated_group=r.escalated_group.value if r.escalated_group else None,
+                assigned_specialist_id=r.assigned_specialist_id,
+                specialist_claimed_at=r.specialist_claimed_at,
             )
             for r in rows
         ]
@@ -153,6 +161,23 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
             conditions.append(TicketModel.reporter_id == criteria.reporter_id)
         if criteria.assigned_analyst_id is not None:
             conditions.append(TicketModel.assigned_analyst_id == criteria.assigned_analyst_id)
+        if criteria.mine_of is not None:
+            conditions.append(
+                or_(
+                    and_(
+                        TicketModel.assigned_analyst_id == criteria.mine_of,
+                        TicketModel.status.in_(MINE_L1_STATUSES),
+                    ),
+                    and_(
+                        TicketModel.assigned_specialist_id == criteria.mine_of,
+                        TicketModel.status.in_(MINE_L2_STATUSES),
+                    ),
+                )
+            )
+        if criteria.escalated_group is not None:
+            conditions.append(
+                or_(TicketModel.escalated_group == criteria.escalated_group, TicketModel.escalated_group.is_(None))
+            )
         if criteria.search:
             text_match = TicketModel.title.ilike(f"%{_escape_like(criteria.search)}%", escape="\\")
             code = _CODE.match(criteria.search)

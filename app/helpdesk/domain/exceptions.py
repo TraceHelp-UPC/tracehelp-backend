@@ -38,5 +38,9 @@ class TicketClosedError(DomainError):
     """El ticket está RESOLVED o CLOSED y no admite nuevos mensajes (HTTP 409, D30)."""
 
 
+class TicketClaimedByAnotherSpecialistError(DomainError):
+    """El ticket escalado ya lo tomó otro especialista L2 (HTTP 409, US25, D20 guarda 3)."""
+
+
 class NotificationNotFoundError(ResourceNotFoundError):
     """La notificación no existe o pertenece a otro usuario (HTTP 404)."""

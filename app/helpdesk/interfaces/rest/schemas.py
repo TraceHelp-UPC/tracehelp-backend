@@ -18,7 +18,7 @@ from app.helpdesk.application.ticket_query_service import (
 )
 from app.helpdesk.domain.enums import TicketCategory, TicketPriority, TicketStatus
 from app.helpdesk.domain.notification import Notification, NotificationType
-from app.helpdesk.domain.ticket import MAX_MESSAGE_LENGTH, MAX_REASON_LENGTH, Ticket
+from app.helpdesk.domain.ticket import MAX_MESSAGE_LENGTH, MAX_REASON_LENGTH, MAX_SOLUTION_LENGTH, Ticket
 from app.shared.domain.specialist_group import SpecialistGroup
 
 
@@ -172,6 +172,24 @@ class ReturnToL1Request(BaseModel):
     )
 
 
+class ResolveEscalatedTicketRequest(BaseModel):
+    """Solución que registra el especialista L2 al resolver un ticket escalado (US25, T82)."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {"solution": "Se habilitó el puerto 1723 en el firewall perimetral y se renovó el certificado VPN del usuario."}
+            ]
+        },
+    )
+
+    solution: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=MAX_SOLUTION_LENGTH)] = Field(
+        ...,
+        description=f"Solución aplicada (5 a {MAX_SOLUTION_LENGTH} caracteres). La ve el colaborador.",
+    )
+
+
 class TicketSummaryResponse(BaseModel):
     """Fila de las bandejas W-04 y W-06 (sin descripción ni capturas)."""
 
@@ -188,6 +206,10 @@ class TicketSummaryResponse(BaseModel):
     reporter_name: str | None
     assigned_analyst_id: uuid.UUID | None
     assigned_analyst_name: str | None
+    escalated_group: str | None = Field(None, description="Grupo L2 al que se escaló (US17)")
+    assigned_specialist_id: uuid.UUID | None = Field(None, description="Especialista L2 que tomó el ticket (US25)")
+    assigned_specialist_name: str | None = None
+    specialist_claimed_at: datetime | None = None
     evidence_count: int
     created_at: datetime
     updated_at: datetime
@@ -208,6 +230,10 @@ class TicketSummaryResponse(BaseModel):
             reporter_name=names.get(t.reporter_id),
             assigned_analyst_id=t.assigned_analyst_id,
             assigned_analyst_name=names.get(t.assigned_analyst_id) if t.assigned_analyst_id else None,
+            escalated_group=t.escalated_group,
+            assigned_specialist_id=t.assigned_specialist_id,
+            assigned_specialist_name=names.get(t.assigned_specialist_id) if t.assigned_specialist_id else None,
+            specialist_claimed_at=t.specialist_claimed_at,
             evidence_count=t.evidence_count,
             created_at=t.created_at,
             updated_at=t.updated_at,
@@ -314,6 +340,7 @@ class TicketDetailResponse(TicketResponse):
 
     reporter_name: str | None
     assigned_analyst_name: str | None
+    assigned_specialist_name: str | None = None
     comments: list[CommentResponse]
     self_service_recommendation: SelfServiceRecommendationResponse | None = Field(
         None,
@@ -349,6 +376,9 @@ class TicketDetailResponse(TicketResponse):
             **base,
             reporter_name=names.get(ticket.reporter_id),
             assigned_analyst_name=names.get(ticket.assigned_analyst_id) if ticket.assigned_analyst_id else None,
+            assigned_specialist_name=(
+                names.get(ticket.assigned_specialist_id) if ticket.assigned_specialist_id else None
+            ),
             comments=comments,
             self_service_recommendation=recommendation,
         )

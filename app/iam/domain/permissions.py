@@ -9,6 +9,7 @@ class Permission(StrEnum):
     TICKETS_CREATE = "tickets:create"
     TICKETS_READ_OWN = "tickets:read_own"
     TICKETS_MANAGE = "tickets:manage"
+    TICKETS_ATTEND_L1 = "tickets:attend_l1"  # tomar y recibir tickets de la cola de Nivel 1 (US25, T82, D20)
     TICKETS_ESCALATE = "tickets:escalate"
     TICKETS_RESOLVE_ESCALATED = "tickets:resolve_escalated"
     TRIAGE_VALIDATE_HITL = "triage:validate_hitl"
@@ -24,7 +25,13 @@ _BASE = {Permission.TICKETS_CREATE, Permission.TICKETS_READ_OWN}
 _MATRIX: dict[RoleName, frozenset[Permission]] = {
     RoleName.COLLABORATOR: frozenset(_BASE),
     RoleName.ANALYST_L1: frozenset(
-        _BASE | {Permission.TICKETS_MANAGE, Permission.TRIAGE_VALIDATE_HITL, Permission.TICKETS_ESCALATE}
+        _BASE
+        | {
+            Permission.TICKETS_MANAGE,
+            Permission.TICKETS_ATTEND_L1,
+            Permission.TRIAGE_VALIDATE_HITL,
+            Permission.TICKETS_ESCALATE,
+        }
     ),
     RoleName.SPECIALIST_L2: frozenset(
         _BASE | {Permission.TICKETS_MANAGE, Permission.TRIAGE_VALIDATE_HITL, Permission.TICKETS_RESOLVE_ESCALATED}
