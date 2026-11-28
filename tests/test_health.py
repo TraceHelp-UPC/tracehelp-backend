@@ -81,7 +81,7 @@ def test_degraded_scheduler_does_not_change_http_code(monkeypatch):
 def test_default_jobs_register_heartbeat():
     s = TaskScheduler(settings=Settings(scheduler_enabled=True))
     scheduler_module.register_default_jobs(s)
-    assert s.job_names == ["heartbeat", "knowledge_gap_analysis"]  # T100 (US22)
+    assert s.job_names == ["heartbeat", "release_inactive_tickets", "knowledge_gap_analysis"]  # T73, T100
 
 
 def test_api_docs_are_available():
