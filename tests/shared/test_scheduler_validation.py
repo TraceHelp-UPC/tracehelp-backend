@@ -85,6 +85,8 @@ def test_lifespan_start_stop_clean(enabled, monkeypatch, db_engine):
         with TestClient(main.create_app()) as c:
             block = c.get("/health").json()["scheduler"]
             assert block["status"] == ("running" if enabled else "disabled")
-            assert (len(block["jobs"]) == 1) == enabled
+            # Los jobs por defecto crecen con cada tarea (T73, T88, T100); basta con que heartbeat esté registrado
+            assert ("heartbeat" in {job["name"] for job in block["jobs"]}) == enabled
     assert scheduler._task is None
-    scheduler.unregister("heartbeat")
+    for name in list(scheduler.job_names):
+        scheduler.unregister(name)
