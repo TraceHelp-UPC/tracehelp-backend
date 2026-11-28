@@ -26,6 +26,14 @@ class IAuditLogRepository(ABC):
     def query(self, criteria: AuditLogFilter, *, offset: int = 0, limit: int = 20) -> tuple[list[AuditEntry], int]:
         """Devuelve las entradas que cumplen los filtros (más recientes primero) y el total."""
 
+    def list_for_export(self, criteria: AuditLogFilter, *, limit: int) -> tuple[list[AuditEntry], int]:
+        """Entradas que cumplen los filtros en orden cronológico ascendente (occurred_at, seq) y el total.
+
+        Si el total supera `limit` devuelve ([], total) sin leer filas, para rechazar exportaciones demasiado
+        grandes (US21, T97). No es abstracto para no obligar a los dobles de prueba previos a implementarlo.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def find_by_id(self, workspace_id: uuid.UUID, entry_id: uuid.UUID) -> AuditEntry | None:
         """Busca una entrada de bitácora por id acotada al workspace."""

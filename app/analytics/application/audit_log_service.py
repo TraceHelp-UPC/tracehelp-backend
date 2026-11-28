@@ -1,4 +1,5 @@
-"""Servicio de aplicación y manejador de eventos para la bitácora de auditoría (US15, T36; US21, T96)."""
+"""Servicio de aplicación y manejador de eventos para la bitácora de auditoría (US15, T36; US21, T96, T97)."""
+import json
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -15,8 +16,16 @@ from app.analytics.application.ports import (
     TraceSourceItem,
     UserIdentity,
 )
+from app.analytics.application.reporting import ExportedFile, IReportExporter, ReportDocument, ReportTable
 from app.analytics.domain.audit_entry import AuditEntry, AuditIntegrityReport
-from app.analytics.domain.exceptions import AuditEntryNotFoundError, TicketNotFoundError
+from app.analytics.domain.events import ReportExported
+from app.analytics.domain.exceptions import (
+    AuditEntryNotFoundError,
+    ExportTooLargeError,
+    NoDataError,
+    TicketNotFoundError,
+)
+from app.analytics.domain.export_format import ExportFormat
 from app.analytics.domain.repositories import AuditLogFilter, IAuditLogRepository
 from app.analytics.infrastructure.persistence.audit_log_repository import SqlAlchemyAuditLogRepository
 from app.core.database import SessionLocal
@@ -24,6 +33,25 @@ from app.shared.domain.aggregate_root import DomainEvent
 from app.shared.domain.pagination import Page, PageRequest
 from app.shared.domain.pii import IPiiMasker
 from app.shared.infrastructure.pii_masker import get_pii_masker
+
+# Máximo de filas por exportación de la bitácora (T97). El PDF es más pesado de generar y de leer.
+MAX_AUDIT_EXPORT_ROWS: dict[ExportFormat, int] = {ExportFormat.CSV: 10_000, ExportFormat.PDF: 2_000}
+AUDIT_CSV_COLUMNS = (
+    "seq",
+    "occurred_at",
+    "event_type",
+    "actor_id",
+    "actor_name",
+    "entity_type",
+    "entity_id",
+    "ticket_id",
+    "detail",
+    "integrity_hash",
+    "previous_hash",
+    "hash_valid",
+)
+_AUDIT_PDF_COLUMNS = ("Fecha (UTC)", "Seq", "Evento", "Actor", "Entidad", "Ticket", "Hash SHA-256", "Íntegro")
+_AUDIT_PDF_WIDTHS = (1.5, 0.6, 2.0, 1.8, 1.3, 1.3, 1.6, 0.7)
 
 # Campos de texto libre que se enmascaran con RegexSpacyPiiMasker antes de guardarse en detail
 _TEXT_FIELDS = {"reason", "note"}
@@ -82,10 +110,14 @@ class AuditLogService:
         repository: IAuditLogRepository,
         user_names: Callable[[set[uuid.UUID]], dict[uuid.UUID, str]] | None = None,
         trace_reader: ITicketTraceReader | None = None,
+        exporter: IReportExporter | None = None,
+        events: Any | None = None,
     ) -> None:
         self._repository = repository
         self._user_names = user_names or (lambda _: {})
         self._trace_reader = trace_reader
+        self._exporter = exporter
+        self._events = events  # InMemoryEventBus; opcional para no acoplar las pruebas unitarias
 
     def query(self, criteria: AuditLogFilter, page: PageRequest) -> Page[AuditLogItemView]:
         entries, total = self._repository.query(criteria, offset=page.offset, limit=page.size)
@@ -94,6 +126,108 @@ class AuditLogService:
         names = self._user_names(actor_ids) if actor_ids else {}
         items = [self._to_item_view(entry, names) for entry in entries]
         return Page(items=items, page=page.page, size=page.size, total=total)
+
+    def export(self, criteria: AuditLogFilter, fmt: ExportFormat, *, exported_by: uuid.UUID) -> ExportedFile:
+        """Exporta la bitácora filtrada a CSV o PDF en orden cronológico ascendente (US21, T97).
+
+        Mismos filtros que GET /audit/logs. Sin registros lanza NoDataError (404 no-data); por encima de
+        MAX_AUDIT_EXPORT_ROWS lanza ExportTooLargeError (400). Cada fila indica si su sello SHA-256 sigue siendo
+        válido. La descarga se registra en la propia bitácora como ReportExported (sin el contenido del archivo).
+        """
+        if self._exporter is None:
+            raise RuntimeError("IReportExporter no está configurado en AuditLogService.")
+        limit = MAX_AUDIT_EXPORT_ROWS[fmt]
+        entries, total = self._repository.list_for_export(criteria, limit=limit)
+        if total == 0:
+            raise NoDataError("No hay registros de auditoría para los filtros seleccionados; no se generó el archivo.")
+        if total > limit:
+            raise ExportTooLargeError(
+                f"La exportación {fmt.value.upper()} admite hasta {limit} registros y la consulta tiene {total}. "
+                "Acota el rango de fechas o agrega filtros."
+            )
+
+        actor_ids = {entry.actor_id for entry in entries if entry.actor_id is not None}
+        if criteria.actor_id is not None:
+            actor_ids.add(criteria.actor_id)
+        names = self._user_names(actor_ids) if actor_ids else {}
+        views = [(self._to_item_view(entry, names), entry.verify_integrity()) for entry in entries]
+        valid = sum(1 for _, ok in views if ok)
+
+        if fmt is ExportFormat.CSV:
+            table = ReportTable(
+                columns=AUDIT_CSV_COLUMNS,
+                rows=[
+                    (
+                        view.seq,
+                        view.occurred_at,
+                        view.event_type,
+                        view.actor_id,
+                        view.actor_name,
+                        view.entity_type,
+                        view.entity_id,
+                        view.ticket_id,
+                        json.dumps(view.detail, ensure_ascii=False, sort_keys=True, default=str),
+                        view.integrity_hash,
+                        view.previous_hash,
+                        ok,
+                    )
+                    for view, ok in views
+                ],
+            )
+        else:
+            table = ReportTable(
+                columns=_AUDIT_PDF_COLUMNS,
+                rows=[
+                    (
+                        view.occurred_at,
+                        view.seq,
+                        view.event_type,
+                        view.actor_name,
+                        view.entity_type,
+                        str(view.ticket_id)[:8] if view.ticket_id else None,
+                        view.integrity_hash[:16] + "...",
+                        ok,
+                    )
+                    for view, ok in views
+                ],
+                title="Registros",
+                pdf_widths=_AUDIT_PDF_WIDTHS,
+            )
+
+        document = ReportDocument(
+            title="Bitácora de auditoría",
+            subtitle="Registro inmutable de trazabilidad (US21)",
+            file_stem="bitacora-auditoria",
+            tables=(table,),
+            filters=tuple(_describe_filters(criteria, names).items()),
+            summary=(
+                ("Registros exportados", str(total)),
+                ("Sellos SHA-256 válidos", f"{valid} de {total}"),
+            ),
+            footnote=(
+                "La columna Íntegro recalcula el sello SHA-256 de cada registro. Para comprobar además el "
+                "encadenamiento con el registro anterior usa la verificación individual de la bitácora."
+            ),
+        )
+        exported = self._exporter.export(document, fmt)
+        if self._events is not None:
+            self._events.publish(
+                ReportExported(
+                    workspace_id=criteria.workspace_id,
+                    exported_by=exported_by,
+                    report="audit_log",
+                    format=fmt.value,
+                    row_count=total,
+                    filters={
+                        "from_date": criteria.from_date.isoformat() if criteria.from_date else None,
+                        "to_date": criteria.to_date.isoformat() if criteria.to_date else None,
+                        "event_type": criteria.event_type,
+                        "ticket_id": str(criteria.ticket_id) if criteria.ticket_id else None,
+                        "actor_id": str(criteria.actor_id) if criteria.actor_id else None,
+                    },
+                )
+            )
+        return exported
 
     def verify_entry(self, workspace_id: uuid.UUID, entry_id: uuid.UUID) -> AuditIntegrityReport:
         """Comprueba el hash SHA-256 propio y el encadenamiento con el registro predecesor en O(1)."""
@@ -196,6 +330,21 @@ class AuditLogService:
             )
 
         return None
+
+
+def _describe_filters(criteria: AuditLogFilter, names: dict[uuid.UUID, str]) -> dict[str, str]:
+    """Filtros aplicados en texto legible para la cabecera del PDF."""
+    described = {
+        "Desde": criteria.from_date.isoformat() if criteria.from_date else "Sin límite",
+        "Hasta": criteria.to_date.isoformat() if criteria.to_date else "Sin límite",
+    }
+    if criteria.event_type:
+        described["Tipo de evento"] = criteria.event_type
+    if criteria.ticket_id:
+        described["Ticket"] = str(criteria.ticket_id)
+    if criteria.actor_id:
+        described["Actor"] = names.get(criteria.actor_id, str(criteria.actor_id))
+    return described
 
 
 class AuditEventHandler:
@@ -358,6 +507,16 @@ class AuditEventHandler:
                 "assigned_analyst_id": str(assigned_analyst) if assigned_analyst is not None else None,
                 "escalated_group": getattr(event, "escalated_group", None),
                 "reason": self._mask_text(getattr(event, "reason", None)),
+            }
+        elif event_type == "ReportExported":
+            actor_id = getattr(event, "exported_by", None)
+            entity_type = "report"
+            ticket_id = None
+            detail = {
+                "report": str(getattr(event, "report", "")),
+                "format": str(getattr(event, "format", "")),
+                "row_count": getattr(event, "row_count", None),
+                "filters": dict(getattr(event, "filters", {}) or {}),
             }
         elif event_type in {"TechnicalDocumentUploaded", "TechnicalDocumentVectorized", "TechnicalDocumentIngestionFailed"}:
             actor_id = getattr(event, "uploaded_by", None)

@@ -18,3 +18,5 @@ markdown-it-py>=3.0
 google-genai>=1.0
 # OCR de capturas (T26); el binario de Tesseract ya está en la imagen Docker
 pytesseract>=0.3.13
+# Exportación de reportes PDF (US21 T97, US23 T108)
+reportlab>=4.2
