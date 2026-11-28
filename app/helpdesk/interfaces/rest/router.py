@@ -26,7 +26,7 @@ from app.helpdesk.application.ticket_command_service import (
     TicketCommandService,
     UploadedFile,
 )
-from app.helpdesk.application.ticket_queries import QueueScope
+from app.helpdesk.application.ticket_queries import QueueScope, QueueSort, TicketOrder
 from app.helpdesk.application.ticket_query_service import TicketQueryService
 from app.helpdesk.domain.enums import ImpactLevel, TicketCategory, TicketPriority, TicketStatus
 from app.helpdesk.domain.ticket import MAX_EVIDENCES
@@ -45,6 +45,7 @@ from app.helpdesk.interfaces.rest.schemas import (
     EvidenceContentResponse,
     MessagePageResponse,
     MessageResponse,
+    NextTicketResponse,
     PostMessageRequest,
     RateTicketRequest,
     RateTicketResponse,
@@ -263,6 +264,55 @@ def _actor(user: CurrentUser) -> Actor:
     return Actor(id=user.id, workspace_id=user.workspace_id, permissions=user.permissions)
 
 
+ScopeParam = Annotated[
+    QueueScope,
+    Query(description="mine: mi cola · unassigned: pendientes de asignación · escalated: en Nivel 2 · all: todos los activos"),
+]
+ReadyParam = Annotated[
+    bool,
+    Query(description="true: solo «Alta certeza, listos para aprobar» (respuesta de la IA con cita, pendiente de HITL)"),
+]
+MinCertaintyParam = Annotated[
+    float | None, Query(ge=0, le=1, description="Certeza mínima del diagnóstico, de 0 a 1 (p. ej. 0.85)")
+]
+SortParam = Annotated[
+    QueueSort,
+    Query(description="sla: vence antes primero (D07) · certainty: mayor certeza primero (US28)"),
+]
+
+
+@router.get(
+    "/tickets/queue/next",
+    response_model=NextTicketResponse,
+    summary="Siguiente ticket de la bandeja (Aprobar y pasar al siguiente)",
+    responses={**_PAGE_ERRORS, 403: {"description": "El rol no atiende tickets (requiere tickets:manage)"}},
+)
+def get_next_ticket(
+    after: Annotated[uuid.UUID | None, Query(description="Ticket recién atendido que se excluye")] = None,
+    scope: ScopeParam = QueueScope.ALL,
+    ready_to_approve: ReadyParam = False,
+    min_certainty: MinCertaintyParam = None,
+    sort: SortParam = QueueSort.SLA,
+    priority: Annotated[TicketPriority | None, Query(description="Filtra por prioridad")] = None,
+    current_user: CurrentUser = Depends(require_permission(Permission.TICKETS_MANAGE)),
+    service: TicketQueryService = Depends(get_ticket_query_service),
+) -> NextTicketResponse:
+    """Primer ticket de la bandeja con los mismos filtros y orden, sin el ticket `after` (US28, T111).
+
+    Lo usa el Espacio HITL (W-07) tras aprobar: `next` es null cuando ya no quedan tickets.
+    """
+    result = service.next_in_queue(
+        _actor(current_user),
+        after=after,
+        scope=scope,
+        ready_to_approve=ready_to_approve,
+        min_certainty=min_certainty,
+        order=TicketOrder(sort.value),
+        priority=priority,
+    )
+    return NextTicketResponse.from_next(result)
+
+
 @router.get(
     "/tickets/queue",
     response_model=TicketPageResponse,
@@ -275,16 +325,23 @@ def _actor(user: CurrentUser) -> Actor:
     responses={**_PAGE_ERRORS, 403: {"description": "El rol no atiende tickets (requiere tickets:manage)"}},
 )
 def get_ticket_queue(
-    scope: Annotated[QueueScope, Query(description="mine: mi cola · unassigned: pendientes de asignación · escalated: en Nivel 2 · all: todos los activos")] = QueueScope.MINE,
+    scope: ScopeParam = QueueScope.MINE,
     status_filter: Annotated[TicketStatus | None, Query(alias="status", description="Filtra por estado")] = None,
     priority: Annotated[TicketPriority | None, Query(description="Filtra por prioridad")] = None,
     search: SearchText = None,
+    ready_to_approve: ReadyParam = False,
+    min_certainty: MinCertaintyParam = None,
+    sort: SortParam = QueueSort.SLA,
     page: PageNumber = 1,
     size: PageSize = DEFAULT_PAGE_SIZE,
     current_user: CurrentUser = Depends(require_permission(Permission.TICKETS_MANAGE)),
     service: TicketQueryService = Depends(get_ticket_query_service),
 ) -> TicketPageResponse:
-    """Tickets del workspace para la Mesa de ayuda (W-06), ordenados por prioridad (CRITICAL primero) y antigüedad."""
+    """Tickets del workspace para la Mesa de ayuda (W-06), ordenados por vencimiento SLA (D07) o por certeza (US28).
+
+    `ready_to_approve=true` arma la pestaña «Alta certeza, listos para aprobar»; `certainty_percent` es la columna
+    Certeza y `sort=certainty` la ordena.
+    """
     listing = service.queue(
         _actor(current_user),
         scope=scope,
@@ -292,6 +349,9 @@ def get_ticket_queue(
         priority=priority,
         search=search,
         page=PageRequest(page=page, size=size),
+        ready_to_approve=ready_to_approve,
+        min_certainty=min_certainty,
+        order=TicketOrder(sort.value),
     )
     return TicketPageResponse.from_listing(listing)
 

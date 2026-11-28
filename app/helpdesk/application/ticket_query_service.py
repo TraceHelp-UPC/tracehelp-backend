@@ -42,6 +42,14 @@ class TicketListing:
 
 
 @dataclass(frozen=True)
+class NextTicket:
+    """Resultado de "Aprobar y pasar al siguiente" (US28, T111): el siguiente de la bandeja y cuántos quedan."""
+
+    listing: TicketListing
+    remaining: int
+
+
+@dataclass(frozen=True)
 class TicketDetail:
     ticket: Ticket
     names: dict[uuid.UUID, str]
@@ -109,8 +117,14 @@ class TicketQueryService:
         priority: TicketPriority | None = None,
         search: str | None = None,
         page: PageRequest = PageRequest(),
+        ready_to_approve: bool = False,
+        min_certainty: float | None = None,
+        order: TicketOrder = TicketOrder.SLA,
+        exclude_ticket_id: uuid.UUID | None = None,
     ) -> TicketListing:
-        """Bandeja del analista (W-06), ordenada por prioridad y antigüedad. Requiere tickets:manage (lo valida la API).
+        """Bandeja del analista (W-06), ordenada por vencimiento SLA (D07) o por certeza (US28).
+
+        Requiere tickets:manage (lo valida la API).
 
         D20: "mine" separa niveles (L1 = ASSIGNED_L1/REOPENED asignados; L2 = ESCALATED_L2 tomados) y
         "escalated" muestra a cada especialista solo su grupo y los escalados sin grupo.
@@ -129,10 +143,18 @@ class TicketQueryService:
             mine_of=actor.id if scope is QueueScope.MINE else None,
             escalated_group=escalated_group,
             search=_clean_search(search),
-            order=TicketOrder.SLA,
+            order=order,
             sla_hours=tuple((p.value, h) for p, h in rules.sla.hours_by_priority.items()),
+            ready_to_approve=ready_to_approve,
+            min_certainty=min_certainty,
+            exclude_ticket_id=exclude_ticket_id,
         )
         return self._listing(criteria, page, rules)
+
+    def next_in_queue(self, actor: Actor, *, after: uuid.UUID | None, **filters) -> NextTicket:
+        """Siguiente ticket de la bandeja con los mismos filtros y orden, sin el ticket `after` (US28, T111)."""
+        listing = self.queue(actor, page=PageRequest(page=1, size=1), exclude_ticket_id=after, **filters)
+        return NextTicket(listing=listing, remaining=listing.page.total)
 
     def my_history(
         self,
