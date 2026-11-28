@@ -90,6 +90,28 @@ class WorkspaceSettingsModel(Base):
             "retrieval_top_k IS NULL OR retrieval_top_k BETWEEN 1 AND 10",
             name="retrieval_top_k_range",
         ),
+        # Reglas de negocio (US08, T66)
+        CheckConstraint(
+            "(sla_critical_hours IS NULL OR sla_critical_hours BETWEEN 1 AND 720) "
+            "AND (sla_high_hours IS NULL OR sla_high_hours BETWEEN 1 AND 720) "
+            "AND (sla_medium_hours IS NULL OR sla_medium_hours BETWEEN 1 AND 720) "
+            "AND (sla_low_hours IS NULL OR sla_low_hours BETWEEN 1 AND 720)",
+            name="sla_hours_range",
+        ),
+        CheckConstraint(
+            "sla_critical_hours IS NULL OR sla_high_hours IS NULL OR sla_medium_hours IS NULL OR sla_low_hours IS NULL "
+            "OR (sla_critical_hours <= sla_high_hours AND sla_high_hours <= sla_medium_hours "
+            "AND sla_medium_hours <= sla_low_hours)",
+            name="sla_hours_by_priority",
+        ),
+        CheckConstraint(
+            "inactivity_release_minutes IS NULL OR inactivity_release_minutes BETWEEN 5 AND 1440",
+            name="inactivity_release_minutes_range",
+        ),
+        CheckConstraint(
+            "auto_close_resolved_hours IS NULL OR auto_close_resolved_hours BETWEEN 1 AND 720",
+            name="auto_close_resolved_hours_range",
+        ),
     )
 
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -105,5 +127,19 @@ class WorkspaceSettingsModel(Base):
     updated_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("iam_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # Reglas de negocio (US08, T66, migración 0015)
+    sla_critical_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    sla_high_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    sla_medium_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    sla_low_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    auto_assignment_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    inactivity_release_minutes: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    auto_close_resolved_hours: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    rules_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rules_updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("iam_users.id", ondelete="SET NULL", name="fk_iam_workspace_settings_rules_updated_by_iam_users"),
         nullable=True,
     )

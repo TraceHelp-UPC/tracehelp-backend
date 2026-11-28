@@ -48,6 +48,15 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 5  # fragmentos que se recuperan por consulta
     strict_grounding: bool = True  # exige al menos una cita válida para aceptar la respuesta de la IA
 
+    # Reglas de negocio por defecto (US08, T66; sobrescribibles por workspace con PUT /config/business-rules)
+    sla_critical_hours: int = 4
+    sla_high_hours: int = 8
+    sla_medium_hours: int = 24
+    sla_low_hours: int = 72
+    auto_assignment_enabled: bool = True  # US16, T72
+    inactivity_release_minutes: int = 30  # US16, T73
+    auto_close_resolved_hours: int = 72  # US18, T88
+
     # Scheduler de tareas periódicas (T60). Las pruebas lo desactivan. Un intervalo <= 0 apaga el job.
     scheduler_enabled: bool = True
     scheduler_tick_seconds: int = 30
@@ -92,6 +101,18 @@ class Settings(BaseSettings):
             )
         except InvalidWorkspaceSettingsError as exc:
             raise ValueError(f"Configuración RAG por defecto no válida: {exc.detail}") from exc
+        return self
+
+    @model_validator(mode="after")
+    def validate_business_rules_defaults(self) -> "Settings":
+        """Valida al arrancar que las reglas de negocio por defecto sean coherentes (US08, T66)."""
+        from app.iam.domain.business_rules import RULE_FIELDS, BusinessRules
+        from app.iam.domain.exceptions import InvalidWorkspaceSettingsError
+
+        try:
+            BusinessRules(**{name: getattr(self, name) for name in RULE_FIELDS})
+        except InvalidWorkspaceSettingsError as exc:
+            raise ValueError(f"Reglas de negocio por defecto no válidas: {exc.detail}") from exc
         return self
 
 

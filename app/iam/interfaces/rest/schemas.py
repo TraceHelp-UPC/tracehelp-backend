@@ -7,7 +7,16 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
-from app.iam.application.workspace_settings_service import RagSettingsView
+from app.iam.application.workspace_settings_service import BusinessRulesView, RagSettingsView
+from app.iam.domain.business_rules import (
+    MAX_AUTO_CLOSE_HOURS,
+    MAX_INACTIVITY_MINUTES,
+    MAX_SLA_HOURS,
+    MIN_AUTO_CLOSE_HOURS,
+    MIN_INACTIVITY_MINUTES,
+    MIN_SLA_HOURS,
+    SLA_AT_RISK_RATIO,
+)
 from app.iam.domain.enums import AvailabilityStatus, RoleName, UserStatus
 from app.iam.domain.user import User
 from app.iam.domain.workspace_settings import (
@@ -366,3 +375,115 @@ class UpdateRagSettingsRequest(BaseModel):
                 {"ge": "0.50"},
             )
         return value
+
+
+# ----------------------------------------------------------------------------- reglas de negocio (US08, T66)
+SlaHours = Annotated[int, Field(ge=MIN_SLA_HOURS, le=MAX_SLA_HOURS, strict=True)]
+
+
+class SlaHoursResponse(BaseModel):
+    CRITICAL: int = Field(..., examples=[4])
+    HIGH: int = Field(..., examples=[8])
+    MEDIUM: int = Field(..., examples=[24])
+    LOW: int = Field(..., examples=[72])
+
+
+class BusinessRulesValues(BaseModel):
+    sla_hours: SlaHoursResponse = Field(..., description="Horas de SLA de resolución por prioridad")
+    auto_assignment_enabled: bool = Field(..., description="Asignación automática por carga de trabajo (US16)")
+    inactivity_release_minutes: int = Field(
+        ..., description="Minutos sin actividad del analista antes de liberar un ticket ASSIGNED_L1 (US16)"
+    )
+    auto_close_resolved_hours: int = Field(
+        ..., description="Horas que un ticket RESOLVED espera la confirmación antes de cerrarse solo (US18)"
+    )
+
+    @classmethod
+    def from_rules(cls, rules) -> "BusinessRulesValues":
+        return cls(
+            sla_hours=SlaHoursResponse(**rules.sla_hours_by_priority),
+            auto_assignment_enabled=rules.auto_assignment_enabled,
+            inactivity_release_minutes=rules.inactivity_release_minutes,
+            auto_close_resolved_hours=rules.auto_close_resolved_hours,
+        )
+
+
+class RangeLimits(BaseModel):
+    min: int
+    max: int
+
+
+class BusinessRulesLimits(BaseModel):
+    sla_hours: RangeLimits = Field(default_factory=lambda: RangeLimits(min=MIN_SLA_HOURS, max=MAX_SLA_HOURS))
+    sla_order: str = Field("CRITICAL <= HIGH <= MEDIUM <= LOW", description="Regla de coherencia entre prioridades")
+    sla_at_risk_ratio: float = Field(SLA_AT_RISK_RATIO, description="Fracción del plazo a partir de la cual es AT_RISK")
+    inactivity_release_minutes: RangeLimits = Field(
+        default_factory=lambda: RangeLimits(min=MIN_INACTIVITY_MINUTES, max=MAX_INACTIVITY_MINUTES)
+    )
+    auto_close_resolved_hours: RangeLimits = Field(
+        default_factory=lambda: RangeLimits(min=MIN_AUTO_CLOSE_HOURS, max=MAX_AUTO_CLOSE_HOURS)
+    )
+
+
+class BusinessRulesResponse(BusinessRulesValues):
+    """Reglas de negocio vigentes del workspace con metadatos para el panel D-04 (US08)."""
+
+    is_default: bool = Field(..., description="true si el workspace nunca guardó reglas propias")
+    updated_at: datetime | None = None
+    updated_by: uuid.UUID | None = None
+    updated_by_name: str | None = None
+    defaults: BusinessRulesValues
+    limits: BusinessRulesLimits = Field(default_factory=BusinessRulesLimits)
+
+    @classmethod
+    def from_view(cls, view: BusinessRulesView) -> "BusinessRulesResponse":
+        return cls(
+            **BusinessRulesValues.from_rules(view.rules).model_dump(),
+            is_default=view.is_default,
+            updated_at=view.updated_at,
+            updated_by=view.updated_by,
+            updated_by_name=view.updated_by_name,
+            defaults=BusinessRulesValues.from_rules(view.defaults),
+        )
+
+
+class SlaHoursRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    CRITICAL: SlaHours
+    HIGH: SlaHours
+    MEDIUM: SlaHours
+    LOW: SlaHours
+
+    @model_validator(mode="after")
+    def _ordered(self) -> "SlaHoursRequest":
+        if not self.CRITICAL <= self.HIGH <= self.MEDIUM <= self.LOW:
+            raise PydanticCustomError(
+                "sla_order", "los SLA deben cumplir CRITICAL <= HIGH <= MEDIUM <= LOW (en horas)"
+            )
+        return self
+
+
+class UpdateBusinessRulesRequest(BaseModel):
+    """Cuerpo de PUT /api/v1/config/business-rules (reemplazo completo de las reglas, US08)."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={
+            "examples": [
+                {
+                    "sla_hours": {"CRITICAL": 4, "HIGH": 8, "MEDIUM": 24, "LOW": 72},
+                    "auto_assignment_enabled": True,
+                    "inactivity_release_minutes": 30,
+                    "auto_close_resolved_hours": 72,
+                }
+            ]
+        },
+    )
+
+    sla_hours: SlaHoursRequest
+    auto_assignment_enabled: StrictBool
+    inactivity_release_minutes: Annotated[
+        int, Field(ge=MIN_INACTIVITY_MINUTES, le=MAX_INACTIVITY_MINUTES, strict=True)
+    ]
+    auto_close_resolved_hours: Annotated[int, Field(ge=MIN_AUTO_CLOSE_HOURS, le=MAX_AUTO_CLOSE_HOURS, strict=True)]

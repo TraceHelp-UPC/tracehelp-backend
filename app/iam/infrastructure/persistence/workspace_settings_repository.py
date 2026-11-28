@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from app.iam.domain.business_rules import RULE_FIELDS
 from app.iam.domain.repositories import IWorkspaceSettingsRepository
 from app.iam.domain.workspace_settings import WorkspaceSettings
 from app.iam.infrastructure.persistence.models import WorkspaceSettingsModel
@@ -46,17 +47,13 @@ class SqlAlchemyWorkspaceSettingsRepository(IWorkspaceSettingsRepository):
             "strict_grounding": settings.strict_grounding,
             "updated_at": updated_at,
             "updated_by": settings.updated_by,
+            **{name: getattr(settings, name) for name in RULE_FIELDS},
+            "rules_updated_at": settings.rules_updated_at,
+            "rules_updated_by": settings.rules_updated_by,
         }
         stmt = pg_insert(WorkspaceSettingsModel).values(**values).on_conflict_do_update(
             index_elements=[WorkspaceSettingsModel.workspace_id],
-            set_={
-                "similarity_threshold": values["similarity_threshold"],
-                "self_service_threshold": values["self_service_threshold"],
-                "retrieval_top_k": values["retrieval_top_k"],
-                "strict_grounding": values["strict_grounding"],
-                "updated_at": values["updated_at"],
-                "updated_by": values["updated_by"],
-            },
+            set_={key: value for key, value in values.items() if key != "workspace_id"},
         )
         self._session.execute(stmt)
         self._session.flush()
@@ -73,4 +70,7 @@ class SqlAlchemyWorkspaceSettingsRepository(IWorkspaceSettingsRepository):
             strict_grounding=model.strict_grounding,
             updated_at=model.updated_at,
             updated_by=model.updated_by,
+            **{name: getattr(model, name) for name in RULE_FIELDS},
+            rules_updated_at=model.rules_updated_at,
+            rules_updated_by=model.rules_updated_by,
         )

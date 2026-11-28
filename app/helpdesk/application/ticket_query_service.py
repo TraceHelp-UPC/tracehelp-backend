@@ -1,8 +1,14 @@
 """Casos de uso de consulta de tickets (TS08): bandeja del analista, historial y detalle."""
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
-from app.helpdesk.application.ports import ISelfServiceRecommendationReader, SelfServiceRecommendation
+from app.helpdesk.application.ports import (
+    HelpdeskRules,
+    IBusinessRulesProvider,
+    ISelfServiceRecommendationReader,
+    SelfServiceRecommendation,
+)
 from app.helpdesk.application.status_change_policy import Actor
 from app.helpdesk.application.ticket_queries import (
     SCOPE_STATUSES,
@@ -18,6 +24,7 @@ from app.helpdesk.application.ticket_queries import (
 from app.helpdesk.domain.enums import TicketPriority, TicketStatus
 from app.helpdesk.domain.exceptions import EvidenceNotFoundError, TicketAccessDeniedError, TicketNotFoundError
 from app.helpdesk.domain.repositories import ITicketRepository
+from app.helpdesk.domain.sla import SlaEvaluation
 from app.helpdesk.domain.ticket import Ticket
 from app.iam.domain.permissions import Permission
 from app.shared.domain.pagination import Page, PageRequest
@@ -31,6 +38,7 @@ class TicketListing:
 
     page: Page[TicketSummary]
     names: dict[uuid.UUID, str]
+    sla: dict[uuid.UUID, SlaEvaluation] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -39,6 +47,7 @@ class TicketDetail:
     names: dict[uuid.UUID, str]
     include_internal_notes: bool
     self_service_recommendation: SelfServiceRecommendation | None = None
+    sla: SlaEvaluation | None = None
 
 
 @dataclass(frozen=True)
@@ -81,11 +90,15 @@ class TicketQueryService:
         tickets: ITicketRepository,
         users: IUserDirectory,
         self_service_reader: ISelfServiceRecommendationReader | None = None,
+        rules: IBusinessRulesProvider | None = None,
+        clock=None,
     ) -> None:
         self._read_model = read_model
         self._tickets = tickets
         self._users = users
         self._self_service_reader = self_service_reader
+        self._rules = rules
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def queue(
         self,
@@ -108,6 +121,7 @@ class TicketQueryService:
         escalated_group = None
         if scope is QueueScope.ESCALATED and actor.can(Permission.TICKETS_RESOLVE_ESCALATED):
             escalated_group = self._users.specialist_group(actor.id)
+        rules = self._rules_for(actor.workspace_id)
         criteria = TicketSearchCriteria(
             workspace_id=actor.workspace_id,
             statuses=statuses,
@@ -115,9 +129,10 @@ class TicketQueryService:
             mine_of=actor.id if scope is QueueScope.MINE else None,
             escalated_group=escalated_group,
             search=_clean_search(search),
-            order=TicketOrder.PRIORITY,
+            order=TicketOrder.SLA,
+            sla_hours=tuple((p.value, h) for p, h in rules.sla.hours_by_priority.items()),
         )
-        return self._listing(criteria, page)
+        return self._listing(criteria, page, rules)
 
     def my_history(
         self,
@@ -135,7 +150,7 @@ class TicketQueryService:
             search=_clean_search(search),
             order=TicketOrder.RECENT,
         )
-        return self._listing(criteria, page)
+        return self._listing(criteria, page, self._rules_for(actor.workspace_id))
 
     def detail(self, actor: Actor, ticket_id: uuid.UUID) -> TicketDetail:
         """Detalle del ticket (W-05 / W-07). Lo ve quien lo reportó o el equipo de soporte del mismo workspace."""
@@ -150,11 +165,19 @@ class TicketQueryService:
             if ticket.status is TicketStatus.SELF_SERVICE_PROPOSED and self._self_service_reader is not None
             else None
         )
+        sla = self._rules_for(ticket.workspace_id).sla.evaluate(
+            created_at=ticket.created_at,
+            priority=ticket.priority,
+            status=ticket.status,
+            resolved_at=ticket.resolved_at,
+            now=self._clock(),
+        )
         return TicketDetail(
             ticket=ticket,
             names=self._users.display_names(ids),
             include_internal_notes=actor.is_support_staff,
             self_service_recommendation=recommendation,
+            sla=sla,
         )
 
     def evidence(self, actor: Actor, ticket_id: uuid.UUID, evidence_id: uuid.UUID) -> EvidenceFile:
@@ -204,9 +227,19 @@ class TicketQueryService:
             raise TicketAccessDeniedError("No tienes acceso a este ticket: solo lo ven quien lo reportó y el equipo de soporte.")
         return ticket
 
-    def _listing(self, criteria: TicketSearchCriteria, page: PageRequest) -> TicketListing:
+    def _rules_for(self, workspace_id: uuid.UUID) -> HelpdeskRules:
+        return self._rules.for_workspace(workspace_id) if self._rules is not None else HelpdeskRules()
+
+    def _listing(self, criteria: TicketSearchCriteria, page: PageRequest, rules: HelpdeskRules) -> TicketListing:
         result = self._read_model.search(criteria, page)
         page.ensure_in_range(result.total)
         ids = {t.reporter_id for t in result.items} | {t.assigned_analyst_id for t in result.items if t.assigned_analyst_id}
         ids |= {t.assigned_specialist_id for t in result.items if t.assigned_specialist_id}
-        return TicketListing(page=result, names=self._users.display_names(ids))
+        now = self._clock()
+        sla = {
+            t.id: rules.sla.evaluate(
+                created_at=t.created_at, priority=t.priority, status=t.status, resolved_at=t.resolved_at, now=now
+            )
+            for t in result.items
+        }
+        return TicketListing(page=result, names=self._users.display_names(ids), sla=sla)
