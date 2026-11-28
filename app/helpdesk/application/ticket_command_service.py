@@ -27,7 +27,7 @@ from app.helpdesk.domain.exceptions import (
 )
 from app.helpdesk.domain.repositories import ITicketRepository
 from app.helpdesk.domain.ticket import Ticket, TicketComment
-from app.helpdesk.domain.value_objects import MAX_EVIDENCE_BYTES, VisualEvidence
+from app.helpdesk.domain.value_objects import MAX_EVIDENCE_BYTES, SatisfactionRating, VisualEvidence
 from app.iam.domain.permissions import Permission
 from app.shared.domain.specialist_group import SpecialistGroup
 from app.shared.infrastructure.event_bus import InMemoryEventBus
@@ -124,6 +124,14 @@ class ReturnToL1Command:
     ticket_id: uuid.UUID
     actor: Actor
     requested_info: str
+
+
+@dataclass(frozen=True)
+class RateTicketCommand:
+    ticket_id: uuid.UUID
+    actor: Actor
+    stars: int
+    comment: str | None = None
 
 
 @dataclass(frozen=True)
@@ -588,3 +596,25 @@ class TicketCommandService:
 
     def _specialist_group(self, actor: Actor) -> SpecialistGroup | None:
         return self._users.specialist_group(actor.id) if self._users is not None else None
+
+    # ------------------------------------------------------------------ Confirmación y calificación (US18, T88)
+    def rate(self, command: RateTicketCommand) -> Ticket:
+        """El colaborador confirma la solución y califica de 1 a 5 estrellas (US18 escenarios 1 y 2, T88).
+
+        Orden: ticket visible (404), solo quien lo reportó (403), ticket RESOLVED (422), calificación válida (400).
+        3 a 5 estrellas cierran el ticket; 1 o 2 lo reabren con prioridad al menos HIGH.
+        """
+        actor = command.actor
+        ticket = self._tickets.find_by_id(command.ticket_id)
+        if (
+            ticket is None
+            or ticket.workspace_id != actor.workspace_id
+            or (not actor.is_support_staff and ticket.reporter_id != actor.id)
+        ):
+            raise TicketNotFoundError("El ticket no existe.")
+        rating = SatisfactionRating(stars=command.stars, comment=command.comment)
+        ticket.rate(reporter_id=actor.id, rating=rating)
+        self._tickets.save(ticket)
+        self._session.commit()
+        self._events.publish_all(ticket.pull_events())
+        return ticket

@@ -500,6 +500,23 @@ class AuditEventHandler:
                 "has_triage_snapshot": bool(getattr(event, "has_triage_snapshot", False)),
                 "reason": self._mask_text(getattr(event, "reason", None)),
             }
+        elif event_type == "TicketRated":
+            # El comentario del colaborador no se audita (D22): solo si existe
+            actor_id = getattr(event, "reporter_id", None)
+            entity_type = "ticket"
+            entity_id = ticket_id
+            detail = {
+                "stars": getattr(event, "stars", None),
+                "outcome": str(getattr(event, "outcome", "")),
+                "has_comment": bool(getattr(event, "has_comment", False)),
+            }
+        elif event_type == "TicketAutoClosed":
+            entity_type = "ticket"
+            entity_id = ticket_id
+            detail = {
+                "hours_without_confirmation": getattr(event, "hours_without_confirmation", None),
+                "threshold_hours": getattr(event, "threshold_hours", None),
+            }
         elif event_type == "TicketReleasedForInactivity":
             entity_type = "ticket"
             entity_id = ticket_id

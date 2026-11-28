@@ -7,6 +7,8 @@ from app.helpdesk.domain.enums import ImpactLevel, SupportTier, TicketCategory, 
 from app.helpdesk.domain import state_machine
 from app.helpdesk.domain.events import (
     EscalatedTicketResolved,
+    TicketAutoClosed,
+    TicketRated,
     MessagePosted,
     SelfServiceAccepted,
     SelfServiceRejected,
@@ -27,7 +29,7 @@ from app.helpdesk.domain.exceptions import (
     TicketClosedError,
     TicketStatusChangeForbiddenError,
 )
-from app.helpdesk.domain.value_objects import VisualEvidence
+from app.helpdesk.domain.value_objects import SatisfactionRating, VisualEvidence
 from app.shared.domain.aggregate_root import AggregateRoot
 from app.shared.domain.specialist_group import SpecialistGroup
 
@@ -63,6 +65,19 @@ class TicketComment:
     def __post_init__(self) -> None:
         if not self.content or not self.content.strip():
             raise InvalidTicketDataError("El comentario no puede estar vacío.")
+
+
+@dataclass(frozen=True)
+class TicketRating:
+    """Calificación registrada en un ciclo de resolución del ticket (US18, T88). Puede haber una por ciclo."""
+
+    rated_by: uuid.UUID
+    stars: int
+    comment: str | None
+    outcome: TicketStatus  # CLOSED o REOPENED
+    resolved_at: datetime | None
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+    created_at: datetime = field(default_factory=_now)
 
 
 @dataclass(frozen=True)
@@ -103,6 +118,7 @@ class Ticket(AggregateRoot):
         evidences: list[VisualEvidence] | None = None,
         comments: list[TicketComment] | None = None,
         status_history: list[TicketStatusChange] | None = None,
+        ratings: list[TicketRating] | None = None,
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
         resolved_at: datetime | None = None,
@@ -129,6 +145,7 @@ class Ticket(AggregateRoot):
         self.evidences = list(evidences or [])
         self.comments = list(comments or [])
         self.status_history = list(status_history or [])
+        self.ratings = list(ratings or [])
         self.created_at = created_at or _now()
         self.updated_at = updated_at or self.created_at
         self.resolved_at = resolved_at
@@ -339,15 +356,90 @@ class Ticket(AggregateRoot):
                 )
             )
 
+    @property
+    def needs_assignment(self) -> bool:
+        """Ticket sin responsable que la asignación automática puede tomar (PENDING_ASSIGNMENT o REOPENED sin analista)."""
+        return self.status is TicketStatus.PENDING_ASSIGNMENT or (
+            self.status is TicketStatus.REOPENED and self.assigned_analyst_id is None
+        )
+
+    @property
+    def latest_rating(self) -> TicketRating | None:
+        return max(self.ratings, key=lambda r: r.created_at) if self.ratings else None
+
+    def rate(self, *, reporter_id: uuid.UUID, rating: SatisfactionRating) -> TicketRating:
+        """El colaborador confirma la solución y califica la atención de 1 a 5 estrellas (US18, T88).
+
+        3 a 5 estrellas: el ticket se cierra (CLOSED). 1 o 2 estrellas: el problema persiste y se reabre
+        (REOPENED) con prioridad al menos HIGH (escenario 2). Emite TicketStatusChanged y TicketRated.
+        """
+        if reporter_id != self.reporter_id:
+            raise TicketStatusChangeForbiddenError("Solo el colaborador que reportó el incidente puede calificar la atención.")
+        if self.status is not TicketStatus.RESOLVED:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se puede calificar un ticket RESOLVED (estado actual: {self.status.value})."
+            )
+        resolved_at = self.resolved_at
+        if rating.problem_persists:
+            outcome = TicketStatus.REOPENED
+            if self.priority in (TicketPriority.LOW, TicketPriority.MEDIUM):
+                self.priority = TicketPriority.HIGH
+            reason = f"Reabierto por el colaborador: calificó con {rating.stars} estrella(s), el problema persiste"
+        else:
+            outcome = TicketStatus.CLOSED
+            reason = f"Solución confirmada por el colaborador con {rating.stars} estrella(s)"
+        self.change_status(outcome, changed_by=reporter_id, reason=reason)
+        entry = TicketRating(
+            rated_by=reporter_id, stars=rating.stars, comment=rating.comment, outcome=outcome, resolved_at=resolved_at
+        )
+        self.ratings.append(entry)
+        self.record_event(
+            TicketRated(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                reporter_id=reporter_id,
+                rating_id=entry.id,
+                stars=rating.stars,
+                outcome=outcome.value,
+                has_comment=rating.comment is not None,
+                assigned_analyst_id=self.assigned_analyst_id,
+            )
+        )
+        return entry
+
+    def auto_close(self, *, hours_without_confirmation: int, threshold_hours: int) -> None:
+        """Cierre del sistema de un ticket RESOLVED sin confirmación (US18 escenario 3, T88)."""
+        if self.status is not TicketStatus.RESOLVED:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se cierran automáticamente tickets RESOLVED (estado actual: {self.status.value})."
+            )
+        self.change_status(
+            TicketStatus.CLOSED,
+            changed_by=None,
+            reason=f"Cerrado automáticamente: sin confirmación del colaborador en {threshold_hours} h",
+        )
+        self.record_event(
+            TicketAutoClosed(
+                ticket_id=self.id,
+                workspace_id=self.workspace_id,
+                reporter_id=self.reporter_id,
+                hours_without_confirmation=hours_without_confirmation,
+                threshold_hours=threshold_hours,
+            )
+        )
+
     def assign_automatically(self, *, analyst_id: uuid.UUID, active_tickets: int) -> None:
         """Asignación automática por carga de trabajo (US16 escenario 1, T72): PENDING_ASSIGNMENT -> ASSIGNED_L1.
 
+        También toma un ticket REOPENED sin analista (p. ej. resuelto por autoservicio y reabierto, T88).
         La hace el sistema (changed_by=None). Emite TicketStatusChanged y TicketAssigned.
         """
-        if self.status is not TicketStatus.PENDING_ASSIGNMENT:
+        if not self.needs_assignment:
             raise InvalidTicketStateTransitionError(
-                f"Solo se asignan automáticamente tickets en PENDING_ASSIGNMENT (estado actual: {self.status.value})."
+                f"Solo se asignan automáticamente tickets sin responsable en PENDING_ASSIGNMENT o REOPENED "
+                f"(estado actual: {self.status.value})."
             )
+        previous_status = self.status
         self.change_status(
             TicketStatus.ASSIGNED_L1,
             changed_by=None,
@@ -360,7 +452,7 @@ class Ticket(AggregateRoot):
                 workspace_id=self.workspace_id,
                 analyst_id=analyst_id,
                 assigned_by=None,
-                previous_status=TicketStatus.PENDING_ASSIGNMENT.value,
+                previous_status=previous_status.value,
                 new_status=TicketStatus.ASSIGNED_L1.value,
                 active_tickets=active_tickets,
             )

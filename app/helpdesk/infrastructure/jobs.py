@@ -21,3 +21,22 @@ def release_inactive_tickets() -> None:
             IamBusinessRulesProvider.for_session(session),
             event_bus,
         ).run()
+
+
+def auto_close_resolved_tickets() -> None:
+    """Job `auto_close_resolved_tickets` (US18, T88): cierra los RESOLVED sin confirmación pasado el plazo."""
+    from app.core.database import SessionLocal
+    from app.helpdesk.application.auto_close_service import AutoCloseService
+    from app.helpdesk.infrastructure.iam_business_rules import IamBusinessRulesProvider
+    from app.helpdesk.infrastructure.persistence.resolved_ticket_reader import SqlAlchemyResolvedTicketReader
+    from app.helpdesk.infrastructure.persistence.ticket_repository import SqlAlchemyTicketRepository
+    from app.shared.infrastructure.event_bus import event_bus
+
+    with SessionLocal() as session:
+        AutoCloseService(
+            session,
+            SqlAlchemyTicketRepository(session),
+            SqlAlchemyResolvedTicketReader(session),
+            IamBusinessRulesProvider.for_session(session),
+            event_bus,
+        ).run()

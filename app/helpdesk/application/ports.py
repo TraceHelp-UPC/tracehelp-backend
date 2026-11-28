@@ -180,3 +180,22 @@ class IInactiveTicketReader(ABC):
     @abstractmethod
     def lock_if_still_assigned(self, ticket_id: uuid.UUID, analyst_id: uuid.UUID) -> bool:
         """Bloquea la fila (FOR UPDATE SKIP LOCKED) si sigue ASSIGNED_L1 con el mismo analista; False si no."""
+
+
+@dataclass(frozen=True)
+class ResolvedTicketCandidate:
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    resolved_at: datetime
+
+
+class IResolvedTicketReader(ABC):
+    """Puerto de lectura para el job de cierre automático (US18, T88)."""
+
+    @abstractmethod
+    def resolved_before(self, cutoff: datetime) -> list[ResolvedTicketCandidate]:
+        """Tickets RESOLVED con resolved_at anterior a `cutoff` (todos los workspaces)."""
+
+    @abstractmethod
+    def lock_if_still_resolved(self, ticket_id: uuid.UUID) -> bool:
+        """Bloquea la fila (FOR UPDATE SKIP LOCKED) si sigue RESOLVED; False si cambió o está bloqueada."""
