@@ -43,8 +43,16 @@ SCOPE_STATUSES: dict[QueueScope, frozenset[TicketStatus]] = {
 }
 
 
+class QueueSort(StrEnum):
+    """Orden que el cliente puede pedir para la bandeja (W-06)."""
+
+    SLA = "sla"
+    CERTAINTY = "certainty"
+
+
 class TicketOrder(StrEnum):
     SLA = "sla"  # vencimiento SLA más próximo primero (D07, US08): orden de atención de la bandeja
+    CERTAINTY = "certainty"  # mayor certeza del diagnóstico primero y luego SLA (US28, T111)
     PRIORITY = "priority"  # prioridad (CRITICAL primero) y luego el más antiguo (sin reglas SLA disponibles)
     RECENT = "recent"  # el más reciente primero: historial del colaborador
 
@@ -64,6 +72,10 @@ class TicketSearchCriteria:
     order: TicketOrder = TicketOrder.RECENT
     # Horas SLA por prioridad (valor de texto -> horas) para ordenar por vencimiento (TicketOrder.SLA)
     sla_hours: tuple[tuple[str, int], ...] | None = None
+    # Bandeja de alta certeza (US28, T111): diagnóstico ANSWERED, con cita y pendiente de revisión HITL
+    ready_to_approve: bool = False
+    min_certainty: float | None = None  # 0.0 a 1.0 sobre best_score del diagnóstico
+    exclude_ticket_id: uuid.UUID | None = None  # "siguiente": excluye el ticket recién atendido
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,8 @@ class TicketSummary:
     escalated_group: str | None = None
     assigned_specialist_id: uuid.UUID | None = None
     specialist_claimed_at: datetime | None = None
+    certainty_score: float | None = None  # best_score del diagnóstico de triaje (US28)
+    ready_to_approve: bool = False  # diagnóstico ANSWERED con cita pendiente de aprobación HITL (US28)
 
     @property
     def code(self) -> str:

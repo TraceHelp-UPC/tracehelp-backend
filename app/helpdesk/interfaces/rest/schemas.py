@@ -233,6 +233,13 @@ class TicketSummaryResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     sla: SlaResponse | None = Field(None, description="SLA de resolución; la bandeja se ordena por sla.due_at (D07)")
+    certainty_percent: int | None = Field(
+        None, description="Certeza del diagnóstico de la IA (best_score x 100); null si no hay diagnóstico (US28)",
+        examples=[87],
+    )
+    ready_to_approve: bool = Field(
+        False, description="true si la IA respondió con cita del manual y espera aprobación HITL (US28)"
+    )
 
     @classmethod
     def from_summary(
@@ -260,6 +267,8 @@ class TicketSummaryResponse(BaseModel):
             created_at=t.created_at,
             updated_at=t.updated_at,
             sla=SlaResponse.from_evaluation(sla),
+            certainty_percent=round(t.certainty_score * 100) if t.certainty_score is not None else None,
+            ready_to_approve=t.ready_to_approve,
         )
 
 
@@ -625,4 +634,22 @@ class NotificationPageResponse(BaseModel):
             total=page.total,
             total_pages=page.total_pages,
             unread_count=listing.unread_count,
+        )
+
+
+class NextTicketResponse(BaseModel):
+    """Siguiente ticket de la bandeja para "Aprobar y pasar al siguiente" (US28, T111)."""
+
+    next: TicketSummaryResponse | None = Field(None, description="null cuando ya no quedan tickets con esos filtros")
+    remaining: int = Field(..., description="Tickets que quedan en la bandeja con esos filtros (sin el actual)")
+
+    @classmethod
+    def from_next(cls, result) -> "NextTicketResponse":
+        page = result.listing.page
+        item = page.items[0] if page.items else None
+        return cls(
+            next=TicketSummaryResponse.from_summary(item, result.listing.names, result.listing.sla.get(item.id))
+            if item
+            else None,
+            remaining=result.remaining,
         )
