@@ -44,7 +44,8 @@ SCOPE_STATUSES: dict[QueueScope, frozenset[TicketStatus]] = {
 
 
 class TicketOrder(StrEnum):
-    PRIORITY = "priority"  # prioridad (CRITICAL primero) y luego el más antiguo: orden de atención
+    SLA = "sla"  # vencimiento SLA más próximo primero (D07, US08): orden de atención de la bandeja
+    PRIORITY = "priority"  # prioridad (CRITICAL primero) y luego el más antiguo (sin reglas SLA disponibles)
     RECENT = "recent"  # el más reciente primero: historial del colaborador
 
 
@@ -61,6 +62,8 @@ class TicketSearchCriteria:
     escalated_group: SpecialistGroup | None = None
     search: str | None = None
     order: TicketOrder = TicketOrder.RECENT
+    # Horas SLA por prioridad (valor de texto -> horas) para ordenar por vencimiento (TicketOrder.SLA)
+    sla_hours: tuple[tuple[str, int], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -79,6 +82,7 @@ class TicketSummary:
     created_at: datetime
     updated_at: datetime
     category: str | None = None
+    resolved_at: datetime | None = None
     escalated_group: str | None = None
     assigned_specialist_id: uuid.UUID | None = None
     specialist_claimed_at: datetime | None = None

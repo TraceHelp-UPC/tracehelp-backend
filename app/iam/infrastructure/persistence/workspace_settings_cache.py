@@ -3,6 +3,7 @@
 Protegida con threading.Lock porque el worker de triaje corre en hilos paralelos dentro del mismo proceso.
 Tiene un TTL de seguridad de 60 s y debe invalidarse siempre DESPUÉS del commit del guardado.
 """
+import dataclasses
 import threading
 import time
 import uuid
@@ -14,16 +15,8 @@ DEFAULT_CACHE_TTL_SECONDS = 60.0
 
 
 def _clone(settings: WorkspaceSettings) -> WorkspaceSettings:
-    """Devuelve una copia independiente para evitar mutaciones accidentales sobre la entrada en caché."""
-    return WorkspaceSettings(
-        workspace_id=settings.workspace_id,
-        similarity_threshold=settings.similarity_threshold,
-        self_service_threshold=settings.self_service_threshold,
-        retrieval_top_k=settings.retrieval_top_k,
-        strict_grounding=settings.strict_grounding,
-        updated_at=settings.updated_at,
-        updated_by=settings.updated_by,
-    )
+    """Devuelve una copia independiente (todos los campos, incluidas las reglas de US08) sin eventos pendientes."""
+    return dataclasses.replace(settings)
 
 
 class WorkspaceSettingsCache:

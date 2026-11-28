@@ -18,8 +18,26 @@ from app.helpdesk.application.ticket_query_service import (
 )
 from app.helpdesk.domain.enums import TicketCategory, TicketPriority, TicketStatus
 from app.helpdesk.domain.notification import Notification, NotificationType
+from app.helpdesk.domain.sla import SlaEvaluation
 from app.helpdesk.domain.ticket import MAX_MESSAGE_LENGTH, MAX_REASON_LENGTH, MAX_SOLUTION_LENGTH, Ticket
 from app.shared.domain.specialist_group import SpecialistGroup
+
+
+class SlaResponse(BaseModel):
+    """Estado del SLA de resolución del ticket (US08, T66)."""
+
+    hours: int = Field(..., description="Horas de SLA de su prioridad", examples=[8])
+    due_at: datetime = Field(..., description="Vencimiento: registro + horas SLA (UTC)")
+    status: str = Field(..., description="ON_TRACK, AT_RISK, BREACHED, MET o MISSED", examples=["AT_RISK"])
+    remaining_minutes: int | None = Field(
+        None, description="Minutos restantes (negativo si venció); null si está resuelto o cerrado", examples=[95]
+    )
+
+    @classmethod
+    def from_evaluation(cls, sla: SlaEvaluation | None) -> "SlaResponse | None":
+        if sla is None:
+            return None
+        return cls(hours=sla.hours, due_at=sla.due_at, status=sla.status.value, remaining_minutes=sla.remaining_minutes)
 
 
 class EvidenceResponse(BaseModel):
@@ -213,9 +231,12 @@ class TicketSummaryResponse(BaseModel):
     evidence_count: int
     created_at: datetime
     updated_at: datetime
+    sla: SlaResponse | None = Field(None, description="SLA de resolución; la bandeja se ordena por sla.due_at (D07)")
 
     @classmethod
-    def from_summary(cls, t: TicketSummary, names: dict[uuid.UUID, str]) -> "TicketSummaryResponse":
+    def from_summary(
+        cls, t: TicketSummary, names: dict[uuid.UUID, str], sla: SlaEvaluation | None = None
+    ) -> "TicketSummaryResponse":
         return cls(
             id=t.id,
             code=t.code,
@@ -237,6 +258,7 @@ class TicketSummaryResponse(BaseModel):
             evidence_count=t.evidence_count,
             created_at=t.created_at,
             updated_at=t.updated_at,
+            sla=SlaResponse.from_evaluation(sla),
         )
 
 
@@ -251,7 +273,7 @@ class TicketPageResponse(BaseModel):
     def from_listing(cls, listing: TicketListing) -> "TicketPageResponse":
         page = listing.page
         return cls(
-            items=[TicketSummaryResponse.from_summary(t, listing.names) for t in page.items],
+            items=[TicketSummaryResponse.from_summary(t, listing.names, listing.sla.get(t.id)) for t in page.items],
             page=page.page,
             size=page.size,
             total=page.total,
@@ -341,6 +363,7 @@ class TicketDetailResponse(TicketResponse):
     reporter_name: str | None
     assigned_analyst_name: str | None
     assigned_specialist_name: str | None = None
+    sla: SlaResponse | None = None
     comments: list[CommentResponse]
     self_service_recommendation: SelfServiceRecommendationResponse | None = Field(
         None,
@@ -379,6 +402,7 @@ class TicketDetailResponse(TicketResponse):
             assigned_specialist_name=(
                 names.get(ticket.assigned_specialist_id) if ticket.assigned_specialist_id else None
             ),
+            sla=SlaResponse.from_evaluation(detail.sla),
             comments=comments,
             self_service_recommendation=recommendation,
         )

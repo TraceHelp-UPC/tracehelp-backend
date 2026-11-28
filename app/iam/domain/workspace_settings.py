@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.iam.domain.business_rules import RULE_FIELDS, BusinessRules, validate_rule_value
 from app.iam.domain.events import ConfigurationChanged
 from app.iam.domain.exceptions import InvalidWorkspaceSettingsError
 from app.shared.domain.aggregate_root import AggregateRoot
@@ -117,9 +118,23 @@ class WorkspaceSettings(AggregateRoot):
     strict_grounding: bool | None = None
     updated_at: datetime | None = None
     updated_by: uuid.UUID | None = None
+    # Reglas de negocio (US08, T66). None = hereda el valor por defecto de la aplicación.
+    sla_critical_hours: int | None = None
+    sla_high_hours: int | None = None
+    sla_medium_hours: int | None = None
+    sla_low_hours: int | None = None
+    auto_assignment_enabled: bool | None = None
+    inactivity_release_minutes: int | None = None
+    auto_close_resolved_hours: int | None = None
+    rules_updated_at: datetime | None = None
+    rules_updated_by: uuid.UUID | None = None
 
     def __post_init__(self) -> None:
         AggregateRoot.__init__(self)
+        for name in RULE_FIELDS:
+            value = getattr(self, name)
+            if value is not None:
+                validate_rule_value(name, value)
         sim_dec: Decimal | None = None
         if self.similarity_threshold is not None:
             sim_dec = _validate_similarity(self.similarity_threshold)
@@ -209,6 +224,55 @@ class WorkspaceSettings(AggregateRoot):
                 workspace_id=self.workspace_id,
                 changed_by=changed_by,
                 section="rag",
+                changes=changes,
+            )
+        )
+        return True
+
+    # ------------------------------------------------------------------ reglas de negocio (US08, T66)
+    @property
+    def is_rules_default(self) -> bool:
+        """True si nunca se guardaron reglas de negocio para el workspace."""
+        return all(getattr(self, name) is None for name in RULE_FIELDS)
+
+    def effective_rules(self, defaults: BusinessRules) -> BusinessRules:
+        """Reglas vigentes: cada None hereda de `defaults`. Si la mezcla es incoherente usa `defaults`."""
+        if self.is_rules_default:
+            return defaults
+        merged = {
+            name: getattr(self, name) if getattr(self, name) is not None else getattr(defaults, name)
+            for name in RULE_FIELDS
+        }
+        try:
+            return BusinessRules(**merged)
+        except InvalidWorkspaceSettingsError:
+            # Solo ocurre si cambian los defaults del despliegue y dejan incoherente una fila parcial
+            return defaults
+
+    def update_rules(self, new_rules: BusinessRules, *, changed_by: uuid.UUID, defaults: BusinessRules) -> bool:
+        """Reemplaza las reglas de negocio y registra ConfigurationChanged(section="business_rules") si cambian.
+
+        Devuelve False si el guardado no cambia ningún valor efectivo (no se audita ni se toca rules_updated_at).
+        """
+        if not isinstance(new_rules, BusinessRules):
+            raise InvalidWorkspaceSettingsError("Se esperaba un objeto BusinessRules válido.")
+        previous = self.effective_rules(defaults)
+        changes: dict[str, dict[str, Any]] = {
+            name: {"old": getattr(previous, name), "new": getattr(new_rules, name)}
+            for name in RULE_FIELDS
+            if getattr(previous, name) != getattr(new_rules, name)
+        }
+        if not changes:
+            return False
+        for name in RULE_FIELDS:
+            setattr(self, name, getattr(new_rules, name))
+        self.rules_updated_at = datetime.now(UTC)
+        self.rules_updated_by = changed_by
+        self.record_event(
+            ConfigurationChanged(
+                workspace_id=self.workspace_id,
+                changed_by=changed_by,
+                section="business_rules",
                 changes=changes,
             )
         )

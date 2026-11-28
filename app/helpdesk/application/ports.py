@@ -1,7 +1,9 @@
 """Puertos que la capa de aplicación de Helpdesk necesita de la infraestructura."""
 import uuid
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from app.helpdesk.domain.sla import SlaPolicy
 
 
 @dataclass(frozen=True)
@@ -126,3 +128,21 @@ class ISelfServiceRecommendationReader(ABC):
     @abstractmethod
     def for_ticket(self, ticket_id: uuid.UUID) -> SelfServiceRecommendation | None:
         """Lee la recomendación de autoservicio desde triage_diagnoses solo si está en SELF_SERVICE_PROPOSED."""
+
+
+@dataclass(frozen=True)
+class HelpdeskRules:
+    """Reglas de negocio del workspace que usa Helpdesk (US08, T66): SLA, asignación, inactividad y cierre."""
+
+    sla: SlaPolicy = field(default_factory=SlaPolicy.default)
+    auto_assignment_enabled: bool = True
+    inactivity_release_minutes: int = 30
+    auto_close_resolved_hours: int = 72
+
+
+class IBusinessRulesProvider(ABC):
+    """Puerto ACL hacia IAM: reglas de negocio vigentes de un workspace (US08, T66)."""
+
+    @abstractmethod
+    def for_workspace(self, workspace_id: uuid.UUID) -> HelpdeskRules:
+        """Nunca falla: ante un error de lectura devuelve los valores por defecto."""

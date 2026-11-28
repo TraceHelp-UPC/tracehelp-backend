@@ -73,8 +73,19 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
             evidence_count.label("evidence_count"),
             TicketModel.created_at,
             TicketModel.updated_at,
+            TicketModel.resolved_at,
         ).where(*conditions)
-        if criteria.order is TicketOrder.PRIORITY:
+        if criteria.order is TicketOrder.SLA and criteria.sla_hours:
+            # D07: vence antes, se atiende antes. due = created_at + horas SLA de su prioridad
+            hours = dict(criteria.sla_hours)
+            sla_hours = case(
+                {TicketPriority(p): h for p, h in hours.items()}, value=TicketModel.priority, else_=max(hours.values())
+            )
+            due_at = TicketModel.created_at + func.make_interval(0, 0, 0, 0, sla_hours)
+            stmt = stmt.order_by(
+                due_at.asc(), _PRIORITY_RANK, TicketModel.created_at.asc(), TicketModel.ticket_number.asc()
+            )
+        elif criteria.order in (TicketOrder.PRIORITY, TicketOrder.SLA):
             stmt = stmt.order_by(_PRIORITY_RANK, TicketModel.created_at.asc(), TicketModel.ticket_number.asc())
         else:
             stmt = stmt.order_by(TicketModel.created_at.desc(), TicketModel.ticket_number.desc())
@@ -96,6 +107,7 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
                 created_at=r.created_at,
                 updated_at=r.updated_at,
                 category=r.category.value if r.category else None,
+                resolved_at=r.resolved_at,
                 escalated_group=r.escalated_group.value if r.escalated_group else None,
                 assigned_specialist_id=r.assigned_specialist_id,
                 specialist_claimed_at=r.specialist_claimed_at,

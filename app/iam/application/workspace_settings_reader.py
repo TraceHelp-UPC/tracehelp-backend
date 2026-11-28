@@ -6,6 +6,7 @@ import logging
 import uuid
 
 from app.core.config import Settings, get_settings
+from app.iam.domain.business_rules import RULE_FIELDS, BusinessRules
 from app.iam.domain.repositories import IWorkspaceSettingsRepository
 from app.iam.domain.workspace_settings import RagSettings, WorkspaceSettings
 from app.iam.infrastructure.persistence.workspace_settings_cache import (
@@ -25,6 +26,12 @@ def default_rag_settings(settings: Settings | None = None) -> RagSettings:
         retrieval_top_k=cfg.retrieval_top_k,
         strict_grounding=cfg.strict_grounding,
     )
+
+
+def default_business_rules(settings: Settings | None = None) -> BusinessRules:
+    """Reglas de negocio por defecto a partir de app/core/config.py (US08, T66)."""
+    cfg = settings or get_settings()
+    return BusinessRules(**{name: getattr(cfg, name) for name in RULE_FIELDS})
 
 
 class WorkspaceSettingsReader:
@@ -62,6 +69,19 @@ class WorkspaceSettingsReader:
         except Exception:  # noqa: BLE001 - el fallo de lectura no debe detener el triaje
             logger.warning(
                 "No se pudo leer la configuración RAG del workspace %s; se usan los valores por defecto.",
+                workspace_id,
+                exc_info=True,
+            )
+            return defaults
+
+    def rules_for(self, workspace_id: uuid.UUID) -> BusinessRules:
+        """Reglas de negocio vigentes del workspace (US08). Ante un fallo de lectura usa los valores por defecto."""
+        defaults = default_business_rules()
+        try:
+            return self.get_for(workspace_id).effective_rules(defaults)
+        except Exception:  # noqa: BLE001 - la bandeja, la asignación y los jobs no deben caerse por la config
+            logger.warning(
+                "No se pudieron leer las reglas de negocio del workspace %s; se usan los valores por defecto.",
                 workspace_id,
                 exc_info=True,
             )
