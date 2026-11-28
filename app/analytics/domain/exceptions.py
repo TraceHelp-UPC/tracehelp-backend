@@ -20,3 +20,11 @@ class NoDataError(ResourceNotFoundError):
 
 class ExportTooLargeError(DomainValidationError):
     """La exportación supera el máximo de filas permitido; hay que acotar el rango o los filtros (HTTP 400)."""
+
+
+class InvalidKnowledgeGapStatusError(DomainValidationError):
+    """Estado o nota no válidos al actualizar una brecha de conocimiento (HTTP 400, US22)."""
+
+
+class KnowledgeGapNotFoundError(ResourceNotFoundError):
+    """La brecha no existe o pertenece a otro workspace (HTTP 404, US22)."""

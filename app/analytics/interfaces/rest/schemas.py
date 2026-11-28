@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.analytics.application.audit_log_service import (
     AuditLogItemView,
@@ -12,6 +12,7 @@ from app.analytics.application.audit_log_service import (
 )
 from app.analytics.application.ports import DiagnosisTraceSummary, TicketTraceSummary, TraceSourceItem
 from app.analytics.domain.audit_entry import AuditIntegrityReport
+from app.analytics.domain.knowledge_gap import KnowledgeGapStatus
 from app.shared.domain.pagination import Page
 
 
@@ -242,3 +243,113 @@ class ExportedFileResponse(BaseModel):
             content_base64=exported.content_base64,
             data_url=exported.data_url,
         )
+
+
+# ----------------------------------------------------------------------------- brechas de conocimiento (US22, T100)
+class KnowledgeGapSampleTicket(BaseModel):
+    ticket_id: uuid.UUID
+    code: str = Field(..., examples=["TK-0042"])
+    title: str
+    best_score: float | None = Field(None, examples=[0.41])
+    occurred_at: datetime
+
+
+class KnowledgeGapResponse(BaseModel):
+    id: uuid.UUID
+    topic_key: str = Field(..., examples=["red/vpn|vpn corporativa"])
+    label: str = Field(..., examples=["Red/VPN · VPN corporativa"])
+    category: str = Field(..., examples=["Red/VPN"])
+    keyword: str | None = Field(None, examples=["vpn corporativa"])
+    occurrences: int = Field(..., description="Consultas sin evidencia en la ventana analizada", examples=[4])
+    avg_best_score: float | None = Field(None, description="Similitud promedio de la mejor evidencia", examples=[0.42])
+    min_best_score: float | None = None
+    is_candidate: bool = Field(..., description="true si alcanza el mínimo de repeticiones: candidato a nuevo manual")
+    status: str = Field(..., description="OPEN, DOCUMENTED o DISMISSED", examples=["OPEN"])
+    status_note: str | None = None
+    status_changed_at: datetime | None = None
+    status_changed_by_name: str | None = None
+    first_seen_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    analyzed_at: datetime | None = None
+    sample_tickets: list[KnowledgeGapSampleTicket]
+
+    @classmethod
+    def from_domain(cls, gap, names: dict[uuid.UUID, str] | None = None) -> "KnowledgeGapResponse":
+        names = names or {}
+        return cls(
+            id=gap.id,
+            topic_key=gap.topic_key,
+            label=gap.label,
+            category=gap.category,
+            keyword=gap.keyword,
+            occurrences=gap.occurrences,
+            avg_best_score=gap.avg_best_score,
+            min_best_score=gap.min_best_score,
+            is_candidate=gap.is_candidate,
+            status=gap.status.value,
+            status_note=gap.status_note,
+            status_changed_at=gap.status_changed_at,
+            status_changed_by_name=names.get(gap.status_changed_by) if gap.status_changed_by else None,
+            first_seen_at=gap.first_seen_at,
+            last_seen_at=gap.last_seen_at,
+            analyzed_at=gap.analyzed_at,
+            sample_tickets=[KnowledgeGapSampleTicket(**item) for item in gap.sample_tickets],
+        )
+
+
+class KnowledgeGapPageResponse(BaseModel):
+    items: list[KnowledgeGapResponse]
+    page: int
+    size: int
+    total: int
+    total_pages: int
+    analyzed_at: datetime | None = Field(None, description="Fecha del último análisis; null si nunca se ejecutó")
+    window_days: int = Field(..., description="Días de alertas que se analizan", examples=[30])
+    min_occurrences: int = Field(..., description="Repeticiones mínimas para ser candidato", examples=[3])
+    similarity_threshold: float = Field(..., description="Umbral RAG vigente (se ajusta en D-04, US07)", examples=[0.68])
+
+    @classmethod
+    def from_listing(cls, listing) -> "KnowledgeGapPageResponse":
+        page = listing.page
+        return cls(
+            items=[KnowledgeGapResponse.from_domain(g, listing.names) for g in page.items],
+            page=page.page,
+            size=page.size,
+            total=page.total,
+            total_pages=page.total_pages,
+            analyzed_at=listing.analyzed_at,
+            window_days=listing.window_days,
+            min_occurrences=listing.min_occurrences,
+            similarity_threshold=listing.similarity_threshold,
+        )
+
+
+class KnowledgeGapAnalysisResponse(BaseModel):
+    analyzed_at: datetime
+    window_days: int
+    min_occurrences: int
+    similarity_threshold: float
+    total_alerts: int = Field(..., description="Tickets con alerta de baja confianza en la ventana")
+    topics: int = Field(..., description="Temas distintos encontrados")
+    candidates: int = Field(..., description="Temas candidatos a nueva documentación")
+    new_candidates: int = Field(..., description="Candidatos que aparecieron en este análisis")
+
+    @classmethod
+    def from_analysis(cls, analysis) -> "KnowledgeGapAnalysisResponse":
+        return cls(
+            analyzed_at=analysis.analyzed_at,
+            window_days=analysis.window_days,
+            min_occurrences=analysis.min_occurrences,
+            similarity_threshold=analysis.similarity_threshold,
+            total_alerts=analysis.total_alerts,
+            topics=analysis.topics,
+            candidates=analysis.candidates,
+            new_candidates=analysis.new_candidates,
+        )
+
+
+class UpdateKnowledgeGapRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"examples": [{"status": "DOCUMENTED", "note": "Se cargó el manual VPN v3"}]})
+
+    status: KnowledgeGapStatus = Field(..., description="OPEN, DOCUMENTED o DISMISSED")
+    note: str | None = Field(None, max_length=500, description="Comentario opcional del líder")

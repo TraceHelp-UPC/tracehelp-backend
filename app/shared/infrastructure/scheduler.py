@@ -255,4 +255,7 @@ scheduler = TaskScheduler()
 
 def register_default_jobs(target: TaskScheduler = scheduler) -> None:
     """Jobs que existen hoy. T73, T88 y T100 agregan los suyos aquí (nombres reservados en TS09)."""
+    from app.analytics.infrastructure.jobs import knowledge_gap_analysis
+
     target.register("heartbeat", heartbeat)
+    target.register("knowledge_gap_analysis", knowledge_gap_analysis)  # US22, T100

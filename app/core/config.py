@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     inactivity_release_minutes: int = 30  # US16, T73
     auto_close_resolved_hours: int = 72  # US18, T88
 
+    # Detección de brechas de conocimiento (US22, T100)
+    knowledge_gap_window_days: int = 30  # ventana de alertas de baja confianza que se analiza
+    knowledge_gap_min_occurrences: int = 3  # consultas sin evidencia del mismo tema para ser candidato
+
     # Scheduler de tareas periódicas (T60). Las pruebas lo desactivan. Un intervalo <= 0 apaga el job.
     scheduler_enabled: bool = True
     scheduler_tick_seconds: int = 30

@@ -7,12 +7,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.analytics.application.audit_log_service import AuditLogService
+from app.analytics.application.knowledge_gap_service import KnowledgeGapService
 from app.analytics.application.ports import ITicketTraceReader
 from app.analytics.domain.exceptions import InvalidDateRangeError
 from app.analytics.domain.repositories import AuditLogFilter
 from app.analytics.infrastructure.persistence.audit_log_repository import SqlAlchemyAuditLogRepository
+from app.analytics.infrastructure.persistence.knowledge_gap_repository import SqlAlchemyKnowledgeGapRepository
+from app.analytics.infrastructure.persistence.low_confidence_alert_reader import SqlAlchemyLowConfidenceAlertReader
 from app.analytics.infrastructure.persistence.ticket_trace_reader import SqlAlchemyTicketTraceReader
 from app.analytics.infrastructure.reporting.pdf_csv_report_exporter import PdfCsvReportExporter
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.iam.domain.permissions import Permission
 from app.iam.infrastructure.persistence.models import UserModel
@@ -82,4 +86,20 @@ def audit_log_filter(
         actor_id=actor_id,
         from_date=start,
         to_date=end,
+    )
+
+
+def get_knowledge_gap_service(
+    db: Session = Depends(get_db),
+    bus: InMemoryEventBus = Depends(get_event_bus),
+) -> KnowledgeGapService:
+    settings = get_settings()
+    return KnowledgeGapService(
+        db,
+        SqlAlchemyKnowledgeGapRepository(db),
+        SqlAlchemyLowConfidenceAlertReader(db),
+        window_days=settings.knowledge_gap_window_days,
+        min_occurrences=settings.knowledge_gap_min_occurrences,
+        events=bus,
+        user_names=_resolve_user_names(db),
     )
