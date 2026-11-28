@@ -19,7 +19,7 @@
 
 | Id | Decisión |
 |---|---|
-| T72-1 | Disparador: todo `TicketStatusChanged` con `new_status = PENDING_ASSIGNMENT` (triaje sin autoservicio, rechazo del autoservicio, `OPEN → PENDING` manual, liberación manual o por inactividad). |
+| T72-1 | Disparador: todo `TicketStatusChanged` con `new_status = PENDING_ASSIGNMENT` (triaje sin autoservicio, rechazo del autoservicio, `OPEN → PENDING` manual, liberación manual o por inactividad). Desde T88 también `REOPENED` **sin analista** (ticket resuelto por autoservicio y reabierto por mala calificación, US18). |
 | T72-2 | Candidatos: usuarios del mismo workspace con `tickets:attend_l1` (hoy solo `ANALYST_L1`, D20), cuenta `ACTIVE` y disponibilidad `AVAILABLE`. **Carga** = tickets `ASSIGNED_L1` + `REOPENED` asignados. Gana la menor carga; empate por nombre y luego id (`WorkloadAssignmentDomainService`). |
 | T72-3 | Quien acaba de soltar el ticket nunca lo recibe de vuelta: `TicketStatusChanged.previous_assignee_id` (nuevo campo, solo al pasar a `PENDING_ASSIGNMENT`). Si era el único disponible, el ticket queda pendiente. |
 | T72-4 | Regla por workspace `auto_assignment_enabled` (US08, default `true`). Apagada → el ticket queda pendiente para que un analista lo tome a mano. |
