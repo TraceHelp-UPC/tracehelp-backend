@@ -25,10 +25,14 @@ ACTIVE_STATUSES = frozenset(
 class QueueScope(StrEnum):
     """Pestañas de la bandeja del analista (W-06)."""
 
-    MINE = "mine"  # Mi cola: asignados a mí y aún en atención
+    MINE = "mine"  # Mi cola: L1 = mis ASSIGNED_L1/REOPENED; L2 = los escalados que tomé (D20)
     UNASSIGNED = "unassigned"  # Pendientes de asignación
-    ESCALATED = "escalated"  # Escalados a Nivel 2
+    ESCALATED = "escalated"  # Escalados a Nivel 2 (un especialista solo ve su grupo y los sin grupo)
     ALL = "all"  # Todos los activos del workspace
+
+# Estados de "Mi cola" por nivel (D20): el L1 deja de ver como suyo un ticket escalado a L2
+MINE_L1_STATUSES = frozenset({S.ASSIGNED_L1, S.REOPENED})
+MINE_L2_STATUSES = frozenset({S.ESCALATED_L2})
 
 
 SCOPE_STATUSES: dict[QueueScope, frozenset[TicketStatus]] = {
@@ -51,6 +55,10 @@ class TicketSearchCriteria:
     priorities: frozenset[TicketPriority] | None = None
     reporter_id: uuid.UUID | None = None
     assigned_analyst_id: uuid.UUID | None = None
+    # "Mi cola" (D20): ASSIGNED_L1/REOPENED asignados a este usuario o ESCALATED_L2 tomados por él
+    mine_of: uuid.UUID | None = None
+    # Pestaña de escalados para un especialista: su grupo o los escalados sin grupo
+    escalated_group: SpecialistGroup | None = None
     search: str | None = None
     order: TicketOrder = TicketOrder.RECENT
 
@@ -71,6 +79,9 @@ class TicketSummary:
     created_at: datetime
     updated_at: datetime
     category: str | None = None
+    escalated_group: str | None = None
+    assigned_specialist_id: uuid.UUID | None = None
+    specialist_claimed_at: datetime | None = None
 
     @property
     def code(self) -> str:

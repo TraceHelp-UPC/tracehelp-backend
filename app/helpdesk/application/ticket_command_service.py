@@ -126,6 +126,25 @@ class ReturnToL1Command:
     requested_info: str
 
 
+@dataclass(frozen=True)
+class ClaimEscalatedTicketCommand:
+    ticket_id: uuid.UUID
+    actor: Actor
+
+
+@dataclass(frozen=True)
+class ReleaseEscalatedClaimCommand:
+    ticket_id: uuid.UUID
+    actor: Actor
+
+
+@dataclass(frozen=True)
+class ResolveEscalatedTicketCommand:
+    ticket_id: uuid.UUID
+    actor: Actor
+    solution: str
+
+
 def _format_escalation_snapshot(
     *,
     ticket: Ticket,
@@ -252,6 +271,8 @@ class TicketCommandService:
 
         state_machine.ensure_transition(ticket.status, command.target_status)
         status_change_policy.authorize(actor, ticket, command.target_status)
+        if ticket.status is TicketStatus.ESCALATED_L2:
+            status_change_policy.ensure_can_work_escalated(actor, ticket, self._specialist_group(actor))
 
         # Al tomar un ticket sin responsable, queda asignado a quien lo toma
         assignee_id = None
@@ -300,10 +321,13 @@ class TicketCommandService:
         )
 
     def assign_ticket(self, command: AssignTicketCommand) -> Ticket:
-        """Asigna un ticket a un analista disponible o al propio analista que lo toma (US24, T47)."""
+        """Asigna un ticket a un analista L1 disponible o al propio analista que lo toma (US24, T47).
+
+        Desde T82 (D20) asignar exige `tickets:attend_l1` (o `iam:admin`) y el destinatario debe atender Nivel 1.
+        """
         actor = command.actor
-        if not (actor.can(Permission.TICKETS_MANAGE) or actor.can(Permission.IAM_ADMIN)):
-            raise TicketStatusChangeForbiddenError("No tienes permiso para asignar tickets.")
+        if not (actor.can(Permission.TICKETS_ATTEND_L1) or actor.can(Permission.IAM_ADMIN)):
+            raise TicketStatusChangeForbiddenError("No tienes permiso para asignar tickets de Nivel 1.")
         ticket = self._tickets.find_by_id(command.ticket_id)
         if ticket is None or ticket.workspace_id != actor.workspace_id:
             raise TicketNotFoundError("El ticket no existe.")
@@ -313,8 +337,8 @@ class TicketCommandService:
             candidate = self._analysts.get_candidate(target_analyst_id)
             if candidate is None or candidate.workspace_id != actor.workspace_id or not candidate.is_active:
                 raise InvalidTicketDataError("El analista indicado no existe en este workspace.")
-            if not candidate.is_support_staff:
-                raise InvalidTicketDataError("Solo se pueden asignar tickets a analistas o especialistas de soporte.")
+            if not candidate.is_support_staff or not candidate.can_attend_l1:
+                raise InvalidTicketDataError("Solo se pueden asignar tickets a analistas de Nivel 1.")
             if not candidate.is_available:
                 raise InvalidTicketStateTransitionError(
                     f"El analista {candidate.full_name} se encuentra UNAVAILABLE y no puede recibir tickets."
@@ -438,6 +462,8 @@ class TicketCommandService:
             )
         state_machine.ensure_transition(ticket.status, TicketStatus.RESOLVED)
         status_change_policy.authorize(actor, ticket, TicketStatus.RESOLVED)
+        if ticket.status is TicketStatus.ESCALATED_L2:
+            status_change_policy.ensure_can_work_escalated(actor, ticket, self._specialist_group(actor))
 
         ticket.add_comment(author_id=actor.id, content=response_text, is_ai_generated=ai_generated)
         reason = "Respuesta de la IA validada por el analista." if ai_generated else "Respuesta manual del analista."
@@ -500,8 +526,7 @@ class TicketCommandService:
                 f"Solo se pueden devolver a Nivel 1 los tickets en estado ESCALATED_L2 (estado actual: {ticket.status.value})."
             )
 
-        actor_group = self._users.specialist_group(actor.id) if self._users is not None else None
-        status_change_policy.ensure_can_work_escalated(actor, ticket, actor_group)
+        status_change_policy.ensure_can_work_escalated(actor, ticket, self._specialist_group(actor))
 
         internal_note = _format_return_to_l1_note(ticket=ticket, requested_info=command.requested_info)
         ticket.return_to_l1(
@@ -513,3 +538,53 @@ class TicketCommandService:
         self._session.commit()
         self._events.publish_all(ticket.pull_events())
         return ticket
+
+    # ------------------------------------------------------------------ Cola L2 (US25, T82)
+    def claim_escalated(self, command: ClaimEscalatedTicketCommand) -> Ticket:
+        """El especialista toma un ticket escalado de su grupo (US25, T82, D20).
+
+        Orden: ticket del workspace (404), estado ESCALATED_L2 (422), permiso y grupo (403), reclamo de otro
+        especialista (409). Si ya es suyo responde igual sin registrar un evento nuevo (idempotente).
+        """
+        ticket = self._load_escalated(command.ticket_id, command.actor, action="tomar")
+        if ticket.claim_escalated(specialist_id=command.actor.id):
+            self._tickets.save(ticket)
+            self._session.commit()
+            self._events.publish_all(ticket.pull_events())
+        return ticket
+
+    def release_escalated_claim(self, command: ReleaseEscalatedClaimCommand) -> Ticket:
+        """El especialista libera el ticket escalado para su grupo (US25, T82). Idempotente si nadie lo tenía."""
+        ticket = self._load_escalated(command.ticket_id, command.actor, action="liberar")
+        if ticket.release_claim(specialist_id=command.actor.id):
+            self._tickets.save(ticket)
+            self._session.commit()
+            self._events.publish_all(ticket.pull_events())
+        return ticket
+
+    def resolve_escalated(self, command: ResolveEscalatedTicketCommand) -> Ticket:
+        """El especialista registra la solución y resuelve el ticket escalado (US25 escenario 2, T82).
+
+        Mismas guardas que claim (404, 422, 403, 409) y solución obligatoria (400). Publica TicketStatusChanged y
+        EscalatedTicketResolved, que notifica al colaborador.
+        """
+        ticket = self._load_escalated(command.ticket_id, command.actor, action="resolver como especialista")
+        ticket.resolve_escalated(specialist_id=command.actor.id, solution=command.solution)
+        self._tickets.save(ticket)
+        self._session.commit()
+        self._events.publish_all(ticket.pull_events())
+        return ticket
+
+    def _load_escalated(self, ticket_id: uuid.UUID, actor: Actor, *, action: str) -> Ticket:
+        ticket = self._tickets.find_by_id(ticket_id)
+        if ticket is None or ticket.workspace_id != actor.workspace_id:
+            raise TicketNotFoundError("El ticket no existe.")
+        if ticket.status is not TicketStatus.ESCALATED_L2:
+            raise InvalidTicketStateTransitionError(
+                f"Solo se puede {action} un ticket en estado ESCALATED_L2 (estado actual: {ticket.status.value})."
+            )
+        status_change_policy.ensure_can_work_escalated(actor, ticket, self._specialist_group(actor))
+        return ticket
+
+    def _specialist_group(self, actor: Actor) -> SpecialistGroup | None:
+        return self._users.specialist_group(actor.id) if self._users is not None else None

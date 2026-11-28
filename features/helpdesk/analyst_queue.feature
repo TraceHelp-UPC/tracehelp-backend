@@ -28,12 +28,12 @@ Feature: Analyst ticket queue
       | Impresora del piso 3 |
     And each ticket in the queue shows who reported it
 
+  # D20 (T82): un ticket escalado a L2 sale de "Mi cola" del analista L1 aunque conserve assigned_analyst_id
   Scenario: My queue only shows the open tickets assigned to me
     When the "ANALYST_L1" opens the "mine" queue
     Then the response status is 200
     And the queue shows these tickets in order:
       | title                 |
-      | Base de datos lenta   |
       | Teams sin audio       |
       | Carpeta S: sin acceso |
 

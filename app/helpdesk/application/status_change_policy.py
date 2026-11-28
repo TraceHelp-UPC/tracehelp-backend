@@ -39,8 +39,8 @@ RULES: dict[tuple[TicketStatus, TicketStatus], Permission | str] = {
     # El colaborador acepta o rechaza la solución de autoservicio (US24)
     (S.SELF_SERVICE_PROPOSED, S.RESOLVED): REPORTER,
     (S.SELF_SERVICE_PROPOSED, S.PENDING_ASSIGNMENT): REPORTER,
-    # Atención en Nivel 1
-    (S.PENDING_ASSIGNMENT, S.ASSIGNED_L1): Permission.TICKETS_MANAGE,
+    # Atención en Nivel 1: tomar un ticket de la cola L1 es exclusivo de quien atiende L1 (D20)
+    (S.PENDING_ASSIGNMENT, S.ASSIGNED_L1): Permission.TICKETS_ATTEND_L1,
     (S.ASSIGNED_L1, S.PENDING_ASSIGNMENT): Permission.TICKETS_MANAGE,
     (S.ASSIGNED_L1, S.RESOLVED): Permission.TICKETS_MANAGE,
     (S.ASSIGNED_L1, S.ESCALATED_L2): Permission.TICKETS_ESCALATE,
@@ -50,7 +50,7 @@ RULES: dict[tuple[TicketStatus, TicketStatus], Permission | str] = {
     # El colaborador confirma la solución o reabre el ticket
     (S.RESOLVED, S.CLOSED): REPORTER,
     (S.RESOLVED, S.REOPENED): REPORTER,
-    (S.REOPENED, S.ASSIGNED_L1): Permission.TICKETS_MANAGE,
+    (S.REOPENED, S.ASSIGNED_L1): Permission.TICKETS_ATTEND_L1,
 }
 
 
@@ -76,11 +76,11 @@ def ensure_can_work_escalated(
 ) -> None:
     """Guarda única para operar sobre un ticket en ESCALATED_L2 (D20, D30).
 
-    Orden de guardas (US25 §2.2):
+    Orden de guardas (US25 §2):
     1. El actor tiene `tickets:resolve_escalated` → si no, 403.
     2. `ticket.escalated_group` es None o coincide con `actor_group` → si no, 403.
-    3. [Punto de extensión para T82]: reclamo individual (`assigned_specialist_id` es None o
-       coincide con `actor.id` → si no, 409 `TicketClaimedByAnotherSpecialistError`).
+    3. Reclamo individual (T82): `assigned_specialist_id` es None o coincide con `actor.id` → si no, 409
+       `TicketClaimedByAnotherSpecialistError`.
     """
     if not actor.can(Permission.TICKETS_RESOLVE_ESCALATED):
         raise TicketStatusChangeForbiddenError(
@@ -90,4 +90,4 @@ def ensure_can_work_escalated(
         raise TicketStatusChangeForbiddenError(
             f"El ticket está escalado al grupo {ticket.escalated_group.value}."
         )
-    # Punto de extensión para T82 (guarda 3, D20): validar reclamo por otro especialista (409).
+    ticket.ensure_claimable_by(actor.id)

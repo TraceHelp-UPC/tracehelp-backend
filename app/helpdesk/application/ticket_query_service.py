@@ -19,6 +19,7 @@ from app.helpdesk.domain.enums import TicketPriority, TicketStatus
 from app.helpdesk.domain.exceptions import EvidenceNotFoundError, TicketAccessDeniedError, TicketNotFoundError
 from app.helpdesk.domain.repositories import ITicketRepository
 from app.helpdesk.domain.ticket import Ticket
+from app.iam.domain.permissions import Permission
 from app.shared.domain.pagination import Page, PageRequest
 
 MAX_SEARCH_LENGTH = 100
@@ -96,15 +97,23 @@ class TicketQueryService:
         search: str | None = None,
         page: PageRequest = PageRequest(),
     ) -> TicketListing:
-        """Bandeja del analista (W-06), ordenada por prioridad y antigüedad. Requiere tickets:manage (lo valida la API)."""
+        """Bandeja del analista (W-06), ordenada por prioridad y antigüedad. Requiere tickets:manage (lo valida la API).
+
+        D20: "mine" separa niveles (L1 = ASSIGNED_L1/REOPENED asignados; L2 = ESCALATED_L2 tomados) y
+        "escalated" muestra a cada especialista solo su grupo y los escalados sin grupo.
+        """
         statuses = SCOPE_STATUSES[scope]
         if status is not None:
             statuses = statuses & {status}  # un estado fuera de la pestaña da una lista vacía
+        escalated_group = None
+        if scope is QueueScope.ESCALATED and actor.can(Permission.TICKETS_RESOLVE_ESCALATED):
+            escalated_group = self._users.specialist_group(actor.id)
         criteria = TicketSearchCriteria(
             workspace_id=actor.workspace_id,
             statuses=statuses,
             priorities=frozenset({priority}) if priority else None,
-            assigned_analyst_id=actor.id if scope is QueueScope.MINE else None,
+            mine_of=actor.id if scope is QueueScope.MINE else None,
+            escalated_group=escalated_group,
             search=_clean_search(search),
             order=TicketOrder.PRIORITY,
         )
@@ -134,6 +143,8 @@ class TicketQueryService:
         ids = {ticket.reporter_id, *(c.author_id for c in ticket.comments)}
         if ticket.assigned_analyst_id:
             ids.add(ticket.assigned_analyst_id)
+        if ticket.assigned_specialist_id:
+            ids.add(ticket.assigned_specialist_id)
         recommendation = (
             self._self_service_reader.for_ticket(ticket.id)
             if ticket.status is TicketStatus.SELF_SERVICE_PROPOSED and self._self_service_reader is not None
@@ -197,4 +208,5 @@ class TicketQueryService:
         result = self._read_model.search(criteria, page)
         page.ensure_in_range(result.total)
         ids = {t.reporter_id for t in result.items} | {t.assigned_analyst_id for t in result.items if t.assigned_analyst_id}
+        ids |= {t.assigned_specialist_id for t in result.items if t.assigned_specialist_id}
         return TicketListing(page=result, names=self._users.display_names(ids))
