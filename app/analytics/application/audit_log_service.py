@@ -486,6 +486,8 @@ class AuditEventHandler:
                 "analyst_id": str(getattr(event, "analyst_id", "")),
                 "previous_status": str(getattr(event, "previous_status", "")),
                 "new_status": str(getattr(event, "new_status", "")),
+                "strategy": str(getattr(event, "strategy", "") or "") or None,
+                "active_tickets": getattr(event, "active_tickets", None),
             }
         elif event_type == "TicketEscalated":
             actor_id = getattr(event, "escalated_by", None)

@@ -26,6 +26,22 @@ class TicketStatusChanged(DomainEvent):
     new_status: str
     changed_by: uuid.UUID | None
     reason: str | None = None
+    # Analista que tenía el ticket al volver a PENDING_ASSIGNMENT: la asignación automática no se lo devuelve (T72)
+    previous_assignee_id: uuid.UUID | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TicketAssigned(DomainEvent):
+    """El sistema asignó el ticket a un analista L1 por carga de trabajo (US16, T72). assigned_by=None = sistema."""
+
+    ticket_id: uuid.UUID
+    workspace_id: uuid.UUID
+    analyst_id: uuid.UUID
+    assigned_by: uuid.UUID | None
+    previous_status: str
+    new_status: str
+    strategy: str = "LOAD_BALANCED"
+    active_tickets: int | None = None  # carga del analista antes de recibir este ticket
 
 
 @dataclass(frozen=True, kw_only=True)

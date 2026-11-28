@@ -9,7 +9,7 @@ from app.helpdesk.infrastructure.persistence.models import TicketModel
 from app.iam.domain.enums import RoleName
 from app.iam.infrastructure.persistence.models import UserModel, WorkspaceModel
 from app.shared.infrastructure.event_bus import event_bus
-from tests.conftest import FAKE_HASH
+from tests.conftest import FAKE_HASH, set_auto_assignment
 
 FORM = {"title": "No puedo ingresar al ERP", "description": "Error 0x80070005", "impact_level": "MEDIUM"}
 
@@ -32,6 +32,8 @@ def _user(db_session, workspace_id, role: RoleName) -> UserModel:
 def actors(db_session, workspace_and_users, auth_headers):
     """Encabezados de autorización por rol y un ticket recién registrado por el colaborador."""
     workspace, collaborator, analyst = workspace_and_users
+    # Este módulo prueba el flujo manual de TS04 (tomar el ticket); la asignación automática (T72) se prueba aparte
+    set_auto_assignment(db_session, workspace.id, False)
     specialist = _user(db_session, workspace.id, RoleName.SPECIALIST_L2)
     leader = _user(db_session, workspace.id, RoleName.IT_LEADER)
     other_collaborator = _user(db_session, workspace.id, RoleName.COLLABORATOR)
