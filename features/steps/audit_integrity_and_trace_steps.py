@@ -586,3 +586,179 @@ def step_assert_local_chain(context, l1: str, l2: str, l1_ref: str):
     e2 = context.chained_entries[l2]
     assert e1.previous_hash is None, e1
     assert e2.previous_hash == e1.integrity_hash, e2
+
+
+# --------------------------------------------------------------------------------------------------- exportación CSV/PDF (T99)
+def _parse_csv_bytes(content: bytes) -> list[dict]:
+    import csv
+    import io
+
+    from app.shared.infrastructure.csv_safety import UTF8_BOM
+
+    text_content = content.decode("utf-8")
+    assert text_content.startswith(UTF8_BOM), "El CSV debe incluir BOM UTF-8"
+    return list(csv.DictReader(io.StringIO(text_content.removeprefix(UTF8_BOM))))
+
+
+@given('a formula-named analyst "{full_name}" has {count:d} "{event_type}" audit entries and "{role}" has 1 "{other_event}" entry later')
+def step_seed_export_entries(context, full_name: str, count: int, event_type: str, role: str, other_event: str):
+    _ensure_store(context)
+    formula_user = UserModel(
+        id=uuid.uuid4(),
+        workspace_id=context.workspace.id,
+        full_name=full_name,
+        email=f"formula-{uuid.uuid4().hex[:6]}@demo.pe",
+        password_hash=FAKE_HASH,
+        role=RoleName.ANALYST_L1,
+        department="TI",
+    )
+    context.session.add(formula_user)
+    context.session.flush()
+    start = datetime(2026, 11, 1, 8, 0, tzinfo=UTC)
+    for i in range(count):
+        _append_chained(
+            context,
+            workspace_id=context.workspace.id,
+            event_type=event_type,
+            entity_type="ticket",
+            actor_id=formula_user.id,
+            detail={"has_evidence": False, "idx": i},
+            occurred_at=start + timedelta(minutes=i),
+        )
+    _append_chained(
+        context,
+        workspace_id=context.workspace.id,
+        event_type=other_event,
+        entity_type="user",
+        actor_id=context.users[role].id,
+        detail={},
+        occurred_at=start + timedelta(days=5),
+    )
+
+
+@when('the "{role}" exports audit logs with format "{fmt}", event_type "{event_type}" and to_date "{to_date}"')
+def step_export_audit_filtered(context, role: str, fmt: str, event_type: str, to_date: str):
+    context.response = context.client.get(
+        "/api/v1/audit/logs/export",
+        params={"format": fmt, "event_type": event_type, "to_date": to_date},
+        headers=_headers(context, role),
+    )
+
+
+@when('the "{role}" exports audit logs with format "{fmt}"')
+def step_export_audit_format(context, role: str, fmt: str):
+    context.response = context.client.get(
+        "/api/v1/audit/logs/export",
+        params={"format": fmt},
+        headers=_headers(context, role),
+    )
+
+
+@when('the "{role}" exports audit logs as Base64 JSON with format "{fmt}"')
+def step_export_audit_base64(context, role: str, fmt: str):
+    context.response = context.client.get(
+        "/api/v1/audit/logs/export",
+        params={"format": fmt, "as_base64": "true"},
+        headers=_headers(context, role),
+    )
+
+
+@when('the "{role}" exports audit logs with from_date "{from_date}"')
+def step_export_audit_from_date(context, role: str, from_date: str):
+    context.response = context.client.get(
+        "/api/v1/audit/logs/export",
+        params={"from_date": from_date},
+        headers=_headers(context, role),
+    )
+
+
+@when('the "{role}" exports audit logs with row limit temporarily capped at {cap:d}')
+def step_export_audit_capped(context, role: str, cap: int):
+    from app.analytics.application.audit_log_service import MAX_AUDIT_EXPORT_ROWS
+    from app.analytics.domain.export_format import ExportFormat
+
+    prev = MAX_AUDIT_EXPORT_ROWS[ExportFormat.CSV]
+    MAX_AUDIT_EXPORT_ROWS[ExportFormat.CSV] = cap
+    try:
+        context.response = context.client.get(
+            "/api/v1/audit/logs/export",
+            params={"format": "csv"},
+            headers=_headers(context, role),
+        )
+    finally:
+        MAX_AUDIT_EXPORT_ROWS[ExportFormat.CSV] = prev
+
+
+@when('the "{role}" exports audit logs from "{from_date}" to "{to_date}"')
+def step_export_audit_date_range(context, role: str, from_date: str, to_date: str):
+    context.response = context.client.get(
+        "/api/v1/audit/logs/export",
+        params={"from_date": from_date, "to_date": to_date},
+        headers=_headers(context, role),
+    )
+
+
+@when("an unauthenticated client exports audit logs")
+def step_export_audit_unauth(context):
+    context.response = context.client.get("/api/v1/audit/logs/export")
+
+
+@then('the export response is a CSV attachment named "{prefix}" with {expected:d} chronological rows')
+def step_assert_export_csv(context, prefix: str, expected: int):
+    assert context.response.headers["content-type"].startswith("text/csv")
+    disp = context.response.headers["content-disposition"]
+    assert disp.startswith(f'attachment; filename="{prefix}') and disp.endswith('.csv"'), disp
+    rows = _parse_csv_bytes(context.response.content)
+    assert len(rows) == expected, rows
+    seqs = [int(r["seq"]) for r in rows]
+    assert seqs == sorted(seqs), seqs
+    context.exported_csv_rows = rows
+
+
+@then('every exported audit CSV row neutralizes formula actor_name and reports hash_valid "{expected}"')
+def step_assert_formula_sanitized(context, expected: str):
+    for row in context.exported_csv_rows:
+        assert row["actor_name"].startswith("'=HYPERLINK"), row
+        assert row["hash_valid"] == expected, row
+
+
+@then('the audit log records a "{event_type}" entry for "{role}" with report "{report}", format "{fmt}" and row_count {row_count:d}')
+def step_assert_report_exported_audit(context, event_type: str, role: str, report: str, fmt: str, row_count: int):
+    row = context.session.execute(
+        text(
+            "SELECT actor_id, detail FROM analytics_audit_log "
+            "WHERE workspace_id = :ws AND event_type = :ev ORDER BY seq DESC LIMIT 1"
+        ),
+        {"ws": context.workspace.id, "ev": event_type},
+    ).one()
+    assert row.actor_id == context.users[role].id
+    assert row.detail["report"] == report
+    assert row.detail["format"] == fmt
+    assert row.detail["row_count"] == row_count
+
+
+@then('the export response is a valid PDF attachment named "{prefix}"')
+def step_assert_export_pdf(context, prefix: str):
+    assert context.response.headers["content-type"] == "application/pdf"
+    disp = context.response.headers["content-disposition"]
+    assert disp.startswith(f'attachment; filename="{prefix}') and disp.endswith('.pdf"'), disp
+    assert context.response.content.startswith(b"%PDF")
+
+
+@then("the Base64 export response contains a valid CSV with at least {minimum:d} rows")
+def step_assert_export_base64(context, minimum: int):
+    import base64
+
+    body = context.response.json()
+    assert body["file_name"].endswith(".csv"), body
+    assert body["data_url"].startswith("data:text/csv;base64,"), body
+    decoded = base64.b64decode(body["content_base64"])
+    assert body["size_bytes"] == len(decoded), body
+    rows = _parse_csv_bytes(decoded)
+    assert len(rows) >= minimum, rows
+
+
+@then('the exported audit CSV includes a row with hash_valid "{expected}"')
+def step_assert_csv_has_hash_valid(context, expected: str):
+    rows = _parse_csv_bytes(context.response.content)
+    assert any(r["hash_valid"] == expected for r in rows), rows

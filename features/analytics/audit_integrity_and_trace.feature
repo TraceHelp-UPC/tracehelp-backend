@@ -3,9 +3,6 @@ Feature: Audit log hash-chain integrity verification and ticket traceability (US
   I want to verify the cryptographic hash chain of audit entries and inspect full ticket traceability
   So that I can prove log immutability and audit every AI diagnosis, consulted source, and human decision
 
-  # Nota (T99 / T96): Los escenarios de exportación CSV/PDF (`GET /api/v1/audit/logs/export` y 404 `no-data`)
-  # corresponden a T97, que aún no forma parte de esta rama y se agregarán al integrar T97.
-
   Background:
     Given a workspace with users for every role
     And the workspace audit log is empty
@@ -158,3 +155,77 @@ Feature: Audit log hash-chain integrity verification and ticket traceability (US
     And the OpenAPI operation GET "/api/v1/audit/logs/{entry_id}/verify" documents the responses "200, 401, 403, 404, 422"
     And the OpenAPI path "/api/v1/audit/tickets/{ticket_id}/trace" only allows the methods "get"
     And the OpenAPI operation GET "/api/v1/audit/tickets/{ticket_id}/trace" documents the responses "200, 401, 403, 404, 422"
+
+  # ------------------------------------------------------------------------------------- Exportación CSV/PDF (T97 / T99)
+  Scenario: IT Leader exports filtered audit logs as chronological CSV with BOM, formula sanitization and ReportExported audit
+    Given a formula-named analyst "=HYPERLINK(http://malo)" has 3 "TicketRegistered" audit entries and "IT_LEADER" has 1 "UserAuthenticated" entry later
+    When the "IT_LEADER" exports audit logs with format "csv", event_type "TicketRegistered" and to_date "2026-11-02T00:00:00Z"
+    Then the response status is 200
+    And the export response is a CSV attachment named "bitacora-auditoria-" with 3 chronological rows
+    And every exported audit CSV row neutralizes formula actor_name and reports hash_valid "true"
+    And the audit log records a "ReportExported" entry for "IT_LEADER" with report "audit_log", format "csv" and row_count 3
+
+  Scenario: IT Leader exports audit logs as PDF and as Base64 JSON
+    Given a chained audit sequence of 2 entries in the workspace
+    When the "IT_LEADER" exports audit logs with format "pdf"
+    Then the response status is 200
+    And the export response is a valid PDF attachment named "bitacora-auditoria-"
+    When the "IT_LEADER" exports audit logs as Base64 JSON with format "csv"
+    Then the response status is 200
+    And the Base64 export response contains a valid CSV with at least 2 rows
+
+  Scenario: Exported audit CSV flags rows tampered directly in PostgreSQL as hash_valid false
+    Given a chained audit sequence of 2 entries in the workspace
+    When entry "C1" has its detail tampered directly in PostgreSQL
+    And the "IT_LEADER" exports audit logs with format "csv"
+    Then the response status is 200
+    And the exported audit CSV includes a row with hash_valid "false"
+
+  Scenario: Exporting audit logs with no matching entries returns 404 no-data
+    Given a chained audit sequence of 1 entries in the workspace
+    When the "IT_LEADER" exports audit logs with from_date "2030-01-01T00:00:00Z"
+    Then the response status is 404
+    And the error is reported as problem details
+    And the problem type is "no-data"
+
+  Scenario: Exporting audit logs exceeding the row limit returns 400 export-too-large
+    Given a chained audit sequence of 3 entries in the workspace
+    When the "IT_LEADER" exports audit logs with row limit temporarily capped at 2
+    Then the response status is 400
+    And the error is reported as problem details
+    And the problem type is "export-too-large"
+
+  Scenario: Exporting audit logs with inverted date range returns 400 invalid-date-range
+    When the "IT_LEADER" exports audit logs from "2026-11-10" to "2026-11-01"
+    Then the response status is 400
+    And the error is reported as problem details
+    And the problem type is "invalid-date-range"
+
+  Scenario: Exporting audit logs with unsupported format returns 422 validation-error
+    When the "IT_LEADER" exports audit logs with format "xlsx"
+    Then the response status is 422
+    And the error is reported as problem details
+    And the problem type is "validation-error"
+
+  Scenario Outline: Roles without audit:read receive 403 Forbidden when exporting audit logs
+    Given a chained audit sequence of 1 entries in the workspace
+    When the "<role>" exports audit logs with format "csv"
+    Then the response status is 403
+    And the problem type is "forbidden"
+
+    Examples:
+      | role          |
+      | COLLABORATOR  |
+      | ANALYST_L1    |
+      | SPECIALIST_L2 |
+
+  Scenario: Unauthenticated client receives 401 Unauthorized when exporting audit logs
+    When an unauthenticated client exports audit logs
+    Then the response status is 401
+    And the problem type is "unauthorized"
+
+  Scenario: OpenAPI documents the audit export endpoint with expected responses
+    When the client requests the OpenAPI document
+    Then the response status is 200
+    And the OpenAPI path "/api/v1/audit/logs/export" only allows the methods "get"
+    And the OpenAPI operation GET "/api/v1/audit/logs/export" documents the responses "200, 400, 401, 403, 404, 422"
