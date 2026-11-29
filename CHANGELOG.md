@@ -16,8 +16,8 @@ Todos los cambios relevantes de `tracehelp-backend` se documentan en este archiv
   - Hilo de conversación por ticket (`GET/POST /api/v1/tickets/{ticket_id}/messages`, US26).
   - Calificación de 1–5 estrellas con cierre o reapertura automática (`POST /api/v1/tickets/{ticket_id}/rating`, US18).
   - Notificaciones in-app y correo (`GET /api/v1/notifications`, `PATCH /api/v1/notifications/{notification_id}/read`, US19).
-- **Smart Triage:**
-  - Cola de alta certeza y revisión en serie (`ready_to_approve`, `GET /api/v1/triage/queue/next`, US28).
+- **Smart Triage / Cola de alta certeza:**
+  - Cola de alta certeza y revisión en serie (`ready_to_approve`, `GET /api/v1/tickets/queue/next`, US28).
 - **Analytics y Auditoría:**
   - Encadenamiento criptográfico SHA-256 en `analytics_audit_log` y exportación CSV/PDF (`GET /api/v1/audit/logs/export`, US21).
   - Detección y gestión de brechas de conocimiento (`knowledge-gaps`, `analyze`, `PATCH`, US22).
