@@ -1,10 +1,10 @@
 """Evaluación de la evidencia recuperada antes de generar una respuesta (US11, T30).
 
 GroundingEvaluationDomainService decide si los fragmentos de los manuales sostienen una respuesta:
-- similitud >= umbral de evidencia (0.70 por defecto): el fragmento puede usarse como fuente;
-- mejor similitud >= umbral de autoservicio (0.85 por defecto): se puede proponer la solución al colaborador;
+- similitud >= umbral de evidencia (0.68 por defecto): el fragmento puede usarse como fuente;
+- mejor similitud >= umbral de autoservicio (0.80 por defecto): se puede proponer la solución al colaborador;
 - ningún fragmento sobre el umbral de evidencia: baja confianza, no se genera respuesta y decide un analista.
-Los valores por defecto se calibran en T33.
+Los valores por defecto fueron calibrados en T33 (y son configurables por workspace desde T62).
 """
 import uuid
 from collections.abc import Iterable
