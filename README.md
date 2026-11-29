@@ -153,8 +153,8 @@ Además de los endpoints base del Sprint 1 (`/auth`, `/tickets`, `/documents`, `
   - `GET /api/v1/tickets/{ticket_id}/messages`, `POST /api/v1/tickets/{ticket_id}/messages` (US26)
   - `POST /api/v1/tickets/{ticket_id}/rating` (calificación 1–5 estrellas y cierre/reapertura, US18)
   - `GET /api/v1/notifications`, `PATCH /api/v1/notifications/{notification_id}/read` (US19)
-- **Smart Triage (cola de alta certeza):**
-  - `GET /api/v1/triage/queue/next` y filtro `ready_to_approve=true` en `GET /api/v1/tickets` (US28)
+- **Smart Triage / Cola de alta certeza:**
+  - `GET /api/v1/tickets/queue/next` y filtro `ready_to_approve=true` en `GET /api/v1/tickets/queue` (US28)
 - **Analytics (auditoría, brechas, KPIs ejecutivos y exportaciones):**
   - `GET /api/v1/audit/logs/export?format=csv|pdf` (US21)
   - `GET /api/v1/analytics/knowledge-gaps`, `POST /api/v1/analytics/knowledge-gaps/analyze`, `PATCH /api/v1/analytics/knowledge-gaps/{gap_id}` (US22)
