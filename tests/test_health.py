@@ -15,7 +15,7 @@ def test_health_ok_when_database_is_up(monkeypatch):
     assert response.status_code == 200
     assert response.json()["database"] == "up"
     assert response.json()["pgvector"] is True
-    assert response.json()["version"] == "1.0.0"
+    assert response.json()["version"] == "2.0.0"
 
 
 def test_health_returns_503_when_database_is_down(monkeypatch):
