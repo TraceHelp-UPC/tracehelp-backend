@@ -20,6 +20,7 @@ from app.core.config import Settings
 # Las pruebas no lanzan el worker de ingesta en segundo plano (T23); el pipeline se prueba directamente
 os.environ.setdefault("INGESTION_WORKER_ENABLED", "false")
 os.environ.setdefault("TRIAGE_WORKER_ENABLED", "false")
+os.environ.setdefault("SCHEDULER_ENABLED", "false")
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
 FAKE_HASH = "$2b$04$abcdefghijklmnopqrstuuJ8Pn6R6qVqzLqL7vR0Qe2b7r6P9q5Gm"
@@ -97,18 +98,56 @@ def api_client(db_session):
     from fastapi.testclient import TestClient
 
     from app.core.database import get_db
-    from app.core.event_handlers import analytics_audit_handler
+    from app.core.event_handlers import (
+        analytics_audit_handler,
+        automatic_assignment_handler,
+        notification_event_handler,
+        self_service_rejection_handler,
+    )
     from app.main import app
 
     def _override_get_db():
         yield db_session
 
     original_factory = analytics_audit_handler._session_factory
+    original_notif_factory = notification_event_handler._session_factory
+    original_ss_factory = self_service_rejection_handler._session_factory
+    original_assign_factory = automatic_assignment_handler._session_factory
     analytics_audit_handler._session_factory = lambda: contextlib.nullcontext(db_session)
+    notification_event_handler._session_factory = lambda: contextlib.nullcontext(db_session)
+    self_service_rejection_handler._session_factory = lambda: contextlib.nullcontext(db_session)
+    automatic_assignment_handler._session_factory = lambda: contextlib.nullcontext(db_session)
     app.dependency_overrides[get_db] = _override_get_db
     yield TestClient(app)
     app.dependency_overrides.clear()
     analytics_audit_handler._session_factory = original_factory
+    notification_event_handler._session_factory = original_notif_factory
+    self_service_rejection_handler._session_factory = original_ss_factory
+    automatic_assignment_handler._session_factory = original_assign_factory
+
+
+class FakeEmailSender:
+    """Doble de pruebas que acumula correos enviados sin tocar red ni SMTP (US19, T91)."""
+
+    def __init__(self) -> None:
+        self.sent: list = []
+
+    def send(self, message) -> None:
+        self.sent.append(message)
+
+    def clear(self) -> None:
+        self.sent.clear()
+
+
+@pytest.fixture()
+def fake_email_sender():
+    """Inyecta un FakeEmailSender en get_email_sender() durante la prueba y lo limpia al terminar."""
+    from app.helpdesk.infrastructure.email import reset_email_sender, set_email_sender
+
+    sender = FakeEmailSender()
+    set_email_sender(sender)
+    yield sender
+    reset_email_sender()
 
 
 @pytest.fixture()
@@ -123,3 +162,24 @@ def auth_headers():
         return {"Authorization": f"Bearer {token}"}
 
     return _headers
+
+
+def set_auto_assignment(db_session, workspace_id, enabled: bool) -> None:
+    """Activa o desactiva la asignación automática (US16, T72) de un workspace en la base de pruebas.
+
+    Las pruebas del flujo manual de TS04 (un analista pasa el ticket a PENDING_ASSIGNMENT y luego lo toma) la
+    desactivan: con analistas AVAILABLE, la asignación automática tomaría el ticket antes que la prueba.
+    """
+    from sqlalchemy import text
+
+    from app.iam.infrastructure.persistence.workspace_settings_cache import get_workspace_settings_cache
+
+    db_session.execute(
+        text(
+            "INSERT INTO iam_workspace_settings (workspace_id, auto_assignment_enabled) VALUES (:ws, :on) "
+            "ON CONFLICT (workspace_id) DO UPDATE SET auto_assignment_enabled = EXCLUDED.auto_assignment_enabled"
+        ),
+        {"ws": workspace_id, "on": enabled},
+    )
+    db_session.flush()
+    get_workspace_settings_cache().invalidate(workspace_id)

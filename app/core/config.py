@@ -1,7 +1,7 @@
 """Configuración central de la aplicación, leída desde variables de entorno (.env)."""
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,8 +10,8 @@ class Settings(BaseSettings):
 
     # Aplicación
     app_name: str = "TraceHelp API"
-    app_version: str = "1.0.0"
-    environment: str = "development" 
+    app_version: str = "2.0.0"
+    environment: str = "development"
     api_prefix: str = "/api/v1"
     cors_origins: list[str] = ["*"]
 
@@ -42,13 +42,49 @@ class Settings(BaseSettings):
     pii_audit_secret: str = "dev-only-pii-secret-cambiar-en-el-env-0123456789"
     pii_spacy_model: str = "es_core_news_sm"
 
-    # Recuperación y evaluación de evidencia (T30). Los umbrales se calibran en T33.
+    # Recuperación y evaluación de evidencia (T30, calibrados en T33; sobrescribibles por workspace en T62).
     similarity_threshold: float = 0.68  # mínimo para usar un fragmento como fuente de la respuesta
     self_service_threshold: float = 0.80  # mínimo para proponer autoservicio al colaborador
     retrieval_top_k: int = 5  # fragmentos que se recuperan por consulta
+    strict_grounding: bool = True  # exige al menos una cita válida para aceptar la respuesta de la IA
 
-    # Notificaciones
+    # Reglas de negocio por defecto (US08, T66; sobrescribibles por workspace con PUT /config/business-rules)
+    sla_critical_hours: int = 4
+    sla_high_hours: int = 8
+    sla_medium_hours: int = 24
+    sla_low_hours: int = 72
+    auto_assignment_enabled: bool = True  # US16, T72
+    inactivity_release_minutes: int = 30  # US16, T73
+    auto_close_resolved_hours: int = 72  # US18, T88
+
+    # Supuestos del ROI estimado del dashboard (TS05/US20, T103); los mismos de la calculadora de la landing (US03)
+    roi_cost_per_l1_ticket: float = 22.0
+    roi_cost_per_self_service_ticket: float = 2.0
+    roi_minutes_per_ticket: int = 20
+    roi_currency: str = "USD"
+
+    # Detección de brechas de conocimiento (US22, T100)
+    knowledge_gap_window_days: int = 30  # ventana de alertas de baja confianza que se analiza
+    knowledge_gap_min_occurrences: int = 3  # consultas sin evidencia del mismo tema para ser candidato
+
+    # Scheduler de tareas periódicas (T60). Las pruebas lo desactivan. Un intervalo <= 0 apaga el job.
+    scheduler_enabled: bool = True
+    scheduler_tick_seconds: int = 30
+    job_heartbeat_interval_seconds: int = 60
+    job_release_inactive_tickets_interval_seconds: int = 300  # T73
+    job_auto_close_resolved_tickets_interval_seconds: int = 3600  # T88
+    job_knowledge_gap_analysis_interval_seconds: int = 86400  # T100
+
+    # Notificaciones (US19, T91; D14: log por defecto o smtp; resend_api_key sin uso)
     resend_api_key: str = ""
+    email_backend: str = "log"
+    email_from: str = "TraceHelp <no-reply@example.com>"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_use_tls: bool = True
+    portal_base_url: str = ""
 
     @field_validator("database_url")
     @classmethod
@@ -60,10 +96,36 @@ class Settings(BaseSettings):
             value = "postgresql+psycopg://" + value.removeprefix("postgresql://")
         return value
 
+    @model_validator(mode="after")
+    def validate_rag_defaults(self) -> "Settings":
+        """Valida al arrancar que los valores RAG por defecto cumplan los rangos de US07 (T62)."""
+        from app.iam.domain.exceptions import InvalidWorkspaceSettingsError
+        from app.iam.domain.workspace_settings import RagSettings
+
+        try:
+            RagSettings(
+                similarity_threshold=self.similarity_threshold,
+                self_service_threshold=self.self_service_threshold,
+                retrieval_top_k=self.retrieval_top_k,
+                strict_grounding=self.strict_grounding,
+            )
+        except InvalidWorkspaceSettingsError as exc:
+            raise ValueError(f"Configuración RAG por defecto no válida: {exc.detail}") from exc
+        return self
+
+    @model_validator(mode="after")
+    def validate_business_rules_defaults(self) -> "Settings":
+        """Valida al arrancar que las reglas de negocio por defecto sean coherentes (US08, T66)."""
+        from app.iam.domain.business_rules import RULE_FIELDS, BusinessRules
+        from app.iam.domain.exceptions import InvalidWorkspaceSettingsError
+
+        try:
+            BusinessRules(**{name: getattr(self, name) for name in RULE_FIELDS})
+        except InvalidWorkspaceSettingsError as exc:
+            raise ValueError(f"Reglas de negocio por defecto no válidas: {exc.detail}") from exc
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
-
- #
- # yes

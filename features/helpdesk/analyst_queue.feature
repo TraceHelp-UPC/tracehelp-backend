@@ -17,23 +17,26 @@ Feature: Analyst ticket queue
       | Cuenta bloqueada      | HIGH     | ASSIGNED_L1        | OTHER_ANALYST | 1         |
       | Monitor parpadea      | MEDIUM   | RESOLVED           | ANALYST_L1    | 9         |
 
-  Scenario: Pending tickets are ordered by priority and then by age
+  # D07 (T66): la bandeja se ordena por vencimiento SLA (registro + horas SLA de la prioridad).
+  # Con los SLA por defecto (CRITICAL 4 h, HIGH 8 h, MEDIUM 24 h, LOW 72 h):
+  # VPN error 809 vence en 2 h, ERP caído en 3 h, Outlook en 6 h e Impresora en 67 h.
+  Scenario: Pending tickets are ordered by the closest SLA due date
     When the "ANALYST_L1" opens the "unassigned" queue
     Then the response status is 200
     And the queue shows these tickets in order:
       | title                |
-      | ERP caído en ventas  |
       | VPN error 809        |
+      | ERP caído en ventas  |
       | Outlook desconectado |
       | Impresora del piso 3 |
     And each ticket in the queue shows who reported it
 
+  # D20 (T82): un ticket escalado a L2 sale de "Mi cola" del analista L1 aunque conserve assigned_analyst_id
   Scenario: My queue only shows the open tickets assigned to me
     When the "ANALYST_L1" opens the "mine" queue
     Then the response status is 200
     And the queue shows these tickets in order:
       | title                 |
-      | Base de datos lenta   |
       | Teams sin audio       |
       | Carpeta S: sin acceso |
 

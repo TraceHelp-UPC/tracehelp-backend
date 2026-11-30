@@ -1,10 +1,10 @@
 """Evaluación de la evidencia recuperada antes de generar una respuesta (US11, T30).
 
 GroundingEvaluationDomainService decide si los fragmentos de los manuales sostienen una respuesta:
-- similitud >= umbral de evidencia (0.70 por defecto): el fragmento puede usarse como fuente;
-- mejor similitud >= umbral de autoservicio (0.85 por defecto): se puede proponer la solución al colaborador;
+- similitud >= umbral de evidencia (0.68 por defecto): el fragmento puede usarse como fuente;
+- mejor similitud >= umbral de autoservicio (0.80 por defecto): se puede proponer la solución al colaborador;
 - ningún fragmento sobre el umbral de evidencia: baja confianza, no se genera respuesta y decide un analista.
-Los valores por defecto se calibran en T33.
+Los valores por defecto fueron calibrados en T33 (y son configurables por workspace desde T62).
 """
 import uuid
 from collections.abc import Iterable
@@ -86,6 +86,7 @@ class GroundingEvaluation:
     thresholds: GroundingThresholds
     retrieved: tuple[EvidenceFragment, ...]
     supporting: tuple[EvidenceFragment, ...]
+    strict_grounding: bool = True
 
     @property
     def is_grounded(self) -> bool:
@@ -103,7 +104,13 @@ class GroundingEvaluation:
 class GroundingEvaluationDomainService:
     """Clasifica la evidencia recuperada según los umbrales configurados."""
 
-    def evaluate(self, fragments: Iterable[EvidenceFragment], thresholds: GroundingThresholds) -> GroundingEvaluation:
+    def evaluate(
+        self,
+        fragments: Iterable[EvidenceFragment],
+        thresholds: GroundingThresholds,
+        *,
+        strict_grounding: bool = True,
+    ) -> GroundingEvaluation:
         retrieved = tuple(sorted(fragments, key=lambda f: f.similarity, reverse=True))
         supporting = tuple(f for f in retrieved if f.similarity >= thresholds.similarity)
         best = retrieved[0].similarity if retrieved else 0.0
@@ -115,5 +122,10 @@ class GroundingEvaluationDomainService:
         else:
             level = ConfidenceLevel.GROUNDED
         return GroundingEvaluation(
-            level=level, best_score=round(best, 4), thresholds=thresholds, retrieved=retrieved, supporting=supporting
+            level=level,
+            best_score=round(best, 4),
+            thresholds=thresholds,
+            retrieved=retrieved,
+            supporting=supporting,
+            strict_grounding=strict_grounding,
         )

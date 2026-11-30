@@ -6,18 +6,21 @@ ni el contenido binario de las capturas.
 import re
 import uuid
 
-from sqlalchemy import Select, case, false, func, or_, select
+from sqlalchemy import Select, and_, case, column, exists, false, func, or_, select, table
 from sqlalchemy.orm import Session, undefer
 
 from app.helpdesk.application.ticket_queries import (
+    MINE_L1_STATUSES,
+    MINE_L2_STATUSES,
     EvidenceFile,
     ITicketReadModel,
+    MessageView,
     TicketOrder,
     TicketSearchCriteria,
     TicketSummary,
 )
 from app.helpdesk.domain.enums import TicketPriority
-from app.helpdesk.infrastructure.persistence.models import TicketEvidenceModel, TicketModel
+from app.helpdesk.infrastructure.persistence.models import TicketCommentModel, TicketEvidenceModel, TicketModel
 from app.shared.domain.pagination import Page, PageRequest
 
 _CODE = re.compile(r"^(?:tk-?)?0*(\d{1,9})$", re.I)
@@ -31,6 +34,35 @@ _PRIORITY_RANK = case(
     },
     value=TicketModel.priority,
     else_=4,
+)
+
+
+# Vista mínima de triage_diagnoses (Smart Triage) sin importar su modelo: solo lectura (US28, T111)
+_DIAGNOSES = table(
+    "triage_diagnoses",
+    column("ticket_id"),
+    column("best_score"),
+    column("review_status"),
+    column("outcome"),
+    column("sources"),
+)
+_CERTAINTY = (
+    select(_DIAGNOSES.c.best_score)
+    .where(_DIAGNOSES.c.ticket_id == TicketModel.id)
+    .correlate(TicketModel)
+    .limit(1)
+    .scalar_subquery()
+)
+# "Listo para aprobar": la IA respondió con evidencia sobre el umbral de D-04, citó el manual y espera revisión HITL
+_READY_TO_APPROVE = (
+    exists()
+    .where(
+        _DIAGNOSES.c.ticket_id == TicketModel.id,
+        _DIAGNOSES.c.review_status == "PENDING_REVIEW",
+        _DIAGNOSES.c.outcome == "ANSWERED",
+        func.jsonb_array_length(_DIAGNOSES.c.sources) > 0,
+    )
+    .correlate(TicketModel)
 )
 
 
@@ -64,11 +96,31 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
             TicketModel.affected_module,
             TicketModel.reporter_id,
             TicketModel.assigned_analyst_id,
+            TicketModel.escalated_group,
+            TicketModel.assigned_specialist_id,
+            TicketModel.specialist_claimed_at,
+            _CERTAINTY.label("certainty_score"),
+            _READY_TO_APPROVE.label("ready_to_approve"),
             evidence_count.label("evidence_count"),
             TicketModel.created_at,
             TicketModel.updated_at,
+            TicketModel.resolved_at,
         ).where(*conditions)
-        if criteria.order is TicketOrder.PRIORITY:
+        if criteria.order in (TicketOrder.SLA, TicketOrder.CERTAINTY) and criteria.sla_hours:
+            # D07: vence antes, se atiende antes. due = created_at + horas SLA de su prioridad
+            hours = dict(criteria.sla_hours)
+            sla_hours = case(
+                {TicketPriority(p): h for p, h in hours.items()}, value=TicketModel.priority, else_=max(hours.values())
+            )
+            due_at = TicketModel.created_at + func.make_interval(0, 0, 0, 0, sla_hours)
+            sla_order = (due_at.asc(), _PRIORITY_RANK, TicketModel.created_at.asc(), TicketModel.ticket_number.asc())
+            if criteria.order is TicketOrder.CERTAINTY:
+                stmt = stmt.order_by(_CERTAINTY.desc().nulls_last(), *sla_order)
+            else:
+                stmt = stmt.order_by(*sla_order)
+        elif criteria.order is TicketOrder.CERTAINTY:
+            stmt = stmt.order_by(_CERTAINTY.desc().nulls_last(), _PRIORITY_RANK, TicketModel.created_at.asc())
+        elif criteria.order in (TicketOrder.PRIORITY, TicketOrder.SLA):
             stmt = stmt.order_by(_PRIORITY_RANK, TicketModel.created_at.asc(), TicketModel.ticket_number.asc())
         else:
             stmt = stmt.order_by(TicketModel.created_at.desc(), TicketModel.ticket_number.desc())
@@ -90,6 +142,47 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
                 created_at=r.created_at,
                 updated_at=r.updated_at,
                 category=r.category.value if r.category else None,
+                resolved_at=r.resolved_at,
+                escalated_group=r.escalated_group.value if r.escalated_group else None,
+                assigned_specialist_id=r.assigned_specialist_id,
+                specialist_claimed_at=r.specialist_claimed_at,
+                certainty_score=float(r.certainty_score) if r.certainty_score is not None else None,
+                ready_to_approve=bool(r.ready_to_approve),
+            )
+            for r in rows
+        ]
+        return Page(items=items, page=page.page, size=page.size, total=total)
+
+    def messages(self, ticket_id: uuid.UUID, include_internal: bool, page: PageRequest) -> Page[MessageView]:
+        conditions = [TicketCommentModel.ticket_id == ticket_id]
+        if not include_internal:
+            conditions.append(TicketCommentModel.is_internal_note.is_(False))
+        total = self._session.scalar(select(func.count()).select_from(TicketCommentModel).where(*conditions)) or 0
+        page.ensure_in_range(total)
+        rows = self._session.execute(
+            select(
+                TicketCommentModel.id,
+                TicketCommentModel.ticket_id,
+                TicketCommentModel.author_id,
+                TicketCommentModel.content,
+                TicketCommentModel.is_internal_note,
+                TicketCommentModel.is_ai_generated,
+                TicketCommentModel.created_at,
+            )
+            .where(*conditions)
+            .order_by(TicketCommentModel.created_at.asc(), TicketCommentModel.id.asc())
+            .offset(page.offset)
+            .limit(page.size)
+        ).all()
+        items = [
+            MessageView(
+                id=r.id,
+                ticket_id=r.ticket_id,
+                author_id=r.author_id,
+                content=r.content,
+                is_internal_note=r.is_internal_note,
+                is_ai_generated=r.is_ai_generated,
+                created_at=r.created_at,
             )
             for r in rows
         ]
@@ -117,6 +210,29 @@ class SqlAlchemyTicketReadModel(ITicketReadModel):
             conditions.append(TicketModel.reporter_id == criteria.reporter_id)
         if criteria.assigned_analyst_id is not None:
             conditions.append(TicketModel.assigned_analyst_id == criteria.assigned_analyst_id)
+        if criteria.mine_of is not None:
+            conditions.append(
+                or_(
+                    and_(
+                        TicketModel.assigned_analyst_id == criteria.mine_of,
+                        TicketModel.status.in_(MINE_L1_STATUSES),
+                    ),
+                    and_(
+                        TicketModel.assigned_specialist_id == criteria.mine_of,
+                        TicketModel.status.in_(MINE_L2_STATUSES),
+                    ),
+                )
+            )
+        if criteria.ready_to_approve:
+            conditions.append(_READY_TO_APPROVE)
+        if criteria.min_certainty is not None:
+            conditions.append(_CERTAINTY >= criteria.min_certainty)
+        if criteria.exclude_ticket_id is not None:
+            conditions.append(TicketModel.id != criteria.exclude_ticket_id)
+        if criteria.escalated_group is not None:
+            conditions.append(
+                or_(TicketModel.escalated_group == criteria.escalated_group, TicketModel.escalated_group.is_(None))
+            )
         if criteria.search:
             text_match = TicketModel.title.ilike(f"%{_escape_like(criteria.search)}%", escape="\\")
             code = _CODE.match(criteria.search)

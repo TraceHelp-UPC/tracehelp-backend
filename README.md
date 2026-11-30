@@ -136,3 +136,59 @@ Todos los errores responden `application/problem+json` con `type`, `title`, `sta
 Las excepciones de dominio no necesitan traducirse en el router: `ResourceNotFoundError` responde 404,
 `DomainValidationError` 400 y cualquier otro `DomainError` 422. Si una excepción necesita otro código
 (401, 403, 409...), se agrega en `app/core/error_handlers.py`.
+
+## Endpoints añadidos en Sprint 2 (`v2.0.0`)
+
+Además de los endpoints base del Sprint 1 (`/auth`, `/tickets`, `/documents`, `/triage`), Sprint 2 incorpora:
+
+- **IAM y configuración del workspace:**
+  - `GET /api/v1/users`, `POST /api/v1/users`, `PATCH /api/v1/users/{user_id}` (gestión de usuarios y grupos L2, US09)
+  - `GET /api/v1/config/rag`, `PUT /api/v1/config/rag` (umbrales de similitud y grounding, US07)
+  - `GET /api/v1/config/business-rules`, `PUT /api/v1/config/business-rules` (SLA por prioridad, asignación automática, inactividad y autocierre, US08)
+  - `GET /api/v1/users/me/notification-preferences`, `PATCH /api/v1/users/me/notification-preferences` (US19)
+- **Helpdesk (autoservicio, cola L1/L2, mensajería, notificaciones y calificación):**
+  - `POST /api/v1/tickets/{ticket_id}/self-service/accept`, `POST /api/v1/tickets/{ticket_id}/self-service/reject` (US12)
+  - `POST /api/v1/tickets/{ticket_id}/escalate`, `POST /api/v1/tickets/{ticket_id}/return-to-l1` (US17)
+  - `POST /api/v1/tickets/{ticket_id}/claim`, `DELETE /api/v1/tickets/{ticket_id}/claim`, `POST /api/v1/tickets/{ticket_id}/resolve-escalated` (US25)
+  - `GET /api/v1/tickets/{ticket_id}/messages`, `POST /api/v1/tickets/{ticket_id}/messages` (US26)
+  - `POST /api/v1/tickets/{ticket_id}/rating` (calificación 1–5 estrellas y cierre/reapertura, US18)
+  - `GET /api/v1/notifications`, `PATCH /api/v1/notifications/{notification_id}/read` (US19)
+- **Smart Triage / Cola de alta certeza:**
+  - `GET /api/v1/tickets/queue/next` y filtro `ready_to_approve=true` en `GET /api/v1/tickets/queue` (US28)
+- **Analytics (auditoría, brechas, KPIs ejecutivos y exportaciones):**
+  - `GET /api/v1/audit/logs/export?format=csv|pdf` (US21)
+  - `GET /api/v1/analytics/knowledge-gaps`, `POST /api/v1/analytics/knowledge-gaps/analyze`, `PATCH /api/v1/analytics/knowledge-gaps/{gap_id}` (US22)
+  - `GET /api/v1/analytics/metrics` (KPIs, ROI, desglose por departamento/categoría, US20/TS05)
+  - `GET /api/v1/analytics/exports/tickets.csv`, `GET /api/v1/analytics/exports/metrics.pdf` (US23)
+
+## Scheduler y jobs periódicos (TS09)
+
+El scheduler asíncrono (`app/shared/infrastructure/scheduler.py`) se inicia con el lifespan de FastAPI y coordina ejecuciones entre instancias usando `shared_scheduler_jobs` (`SELECT ... FOR UPDATE SKIP LOCKED`):
+
+| Job | Módulo | Intervalo por defecto | Propósito |
+| --- | --- | --- | --- |
+| `heartbeat` | `app/shared/infrastructure/scheduler.py` | `JOB_HEARTBEAT_INTERVAL_SECONDS=60` | Registro de salud del scheduler (`/health`) |
+| `release_inactive_tickets` | `app/helpdesk/infrastructure/jobs.py` | `JOB_RELEASE_INACTIVE_TICKETS_INTERVAL_SECONDS=300` | Libera tickets `ASSIGNED_L1` sin actividad (US16) |
+| `auto_close_resolved_tickets` | `app/helpdesk/infrastructure/jobs.py` | `JOB_AUTO_CLOSE_RESOLVED_TICKETS_INTERVAL_SECONDS=3600` | Cierra tickets `RESOLVED` vencido el plazo (US18) |
+| `knowledge_gap_analysis` | `app/analytics/infrastructure/jobs.py` | `JOB_KNOWLEDGE_GAP_ANALYSIS_INTERVAL_SECONDS=86400` | Detecta candidatos de brechas de conocimiento (US22) |
+
+Para desactivar el scheduler completo usa `SCHEDULER_ENABLED=false`, o define el intervalo `<= 0` para un job individual.
+
+## Variables de entorno (`.env.example`)
+
+Además de las variables base (`DATABASE_URL`, `JWT_SECRET_KEY`, `GEMINI_API_KEY`, `PII_AUDIT_SECRET`, `INGESTION_WORKERS`, `TRIAGE_WORKERS`), `.env.example` incluye la configuración de Sprint 2:
+
+- **Umbrales RAG:** `SIMILARITY_THRESHOLD=0.68`, `SELF_SERVICE_THRESHOLD=0.80`, `RETRIEVAL_TOP_K=5`, `STRICT_GROUNDING=true`
+- **Reglas de negocio y SLA por defecto:** `SLA_CRITICAL_HOURS=4`, `SLA_HIGH_HOURS=8`, `SLA_MEDIUM_HOURS=24`, `SLA_LOW_HOURS=72`, `AUTO_ASSIGNMENT_ENABLED=true`, `INACTIVITY_RELEASE_MINUTES=30`, `AUTO_CLOSE_RESOLVED_HOURS=72`
+- **Brechas de conocimiento:** `KNOWLEDGE_GAP_WINDOW_DAYS=30`, `KNOWLEDGE_GAP_MIN_OCCURRENCES=3`
+- **Supuestos ROI:** `ROI_COST_PER_L1_TICKET=22`, `ROI_COST_PER_SELF_SERVICE_TICKET=2`, `ROI_MINUTES_PER_TICKET=20`, `ROI_CURRENCY=USD`
+- **Scheduler:** `SCHEDULER_ENABLED=true`, `SCHEDULER_TICK_SECONDS=30`, `JOB_*_INTERVAL_SECONDS`
+- **Notificaciones por correo:** `EMAIL_BACKEND=log|smtp`, `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_USE_TLS`, `PORTAL_BASE_URL`
+
+## Smoke E2E
+
+```bash
+python -m app.scripts.smoke_e2e --base-url http://localhost:8000
+```
+
+Valida contra un servidor activo el flujo completo de Sprint 2: login de los 4 roles demo, métricas, reglas de negocio, análisis de brechas, exportaciones CSV/PDF (incluido `404` sin datos), cola `ready_to_approve` / `queue/next`, escalados (`claim` / `resolve-escalated`) y calificación `rating`.
