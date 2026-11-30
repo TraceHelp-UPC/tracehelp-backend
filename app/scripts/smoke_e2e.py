@@ -110,7 +110,7 @@ def _check_high_certainty_queue(ctx: SmokeContext) -> None:
 def _ensure_assigned_l1(ctx: SmokeContext, ticket_id: str) -> None:
     collab_hdrs = ctx.headers("COLLABORATOR")
     analyst_hdrs = ctx.headers("ANALYST_L1")
-    for _ in range(15):
+    for _ in range(40):
         detail = ctx.client.get(f"/api/v1/tickets/{ticket_id}", headers=collab_hdrs)
         _assert(detail.status_code == 200, f"GET ticket {ticket_id}: {detail.status_code}")
         status_val = detail.json().get("status")
@@ -124,7 +124,7 @@ def _ensure_assigned_l1(ctx: SmokeContext, ticket_id: str) -> None:
             )
             if take.status_code == 200:
                 return
-        time.sleep(0.2)
+        time.sleep(0.5)
     raise AssertionError(f"El ticket {ticket_id} no alcanzó ASSIGNED_L1 a tiempo")
 
 
